@@ -1,0 +1,74 @@
+{
+  "name": "filehop",
+  "productName": "FileHop",
+  "version": "0.1.0",
+  "description": "Share files from your computer to your phone over Wi-Fi with a QR code.",
+  "author": "Lofingo India",
+  "license": "MIT",
+  "homepage": "https://github.com/lofingoindia/filehop#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lofingoindia/filehop.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lofingoindia/filehop/issues"
+  },
+  "private": true,
+  "main": "out/src/main/index.js",
+  "scripts": {
+    "build:main": "tsc -p tsconfig.node.json",
+    "build:renderer": "tsc -p tsconfig.json && vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "dev": "npm run build && electron .",
+    "start": "electron .",
+    "test": "tsc -p tsconfig.node.json && node --test \"out/test/*.test.js\"",
+    "dist": "npm run build && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  },
+  "build": {
+    "appId": "app.filehop.desktop",
+    "productName": "FileHop",
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "out/src/**",
+      "dist/renderer/**",
+      "src/server/mobile/**",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "FileHop"
+    }
+  }
+}

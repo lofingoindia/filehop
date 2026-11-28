@@ -1,0 +1,91 @@
+// Types shared by the main process, preload and renderer. Types only: the
+// sandboxed preload cannot load local modules at runtime.
+
+export type ShareStatus = 'available' | 'missing' | 'paused';
+
+export interface VersionEntry {
+  version: number;
+  hash: string;
+  size: number;
+  time: number;
+}
+
+/** A share as persisted to disk. */
+export interface Share {
+  id: string;
+  token: string;
+  path: string;
+  name: string;
+  size: number;
+  mime: string;
+  version: number;
+  hash: string;
+  updatedAt: number;
+  status: ShareStatus;
+  history: VersionEntry[];
+  /** size and mtime at the moment `hash` was computed; used to spot unhashed edits. */
+  statSize: number;
+  statMtimeMs: number;
+}
+
+export interface Settings {
+  port: number;
+  /** Preferred network interface name; null means "pick automatically". */
+  interfaceName: string | null;
+}
+
+export interface NetInterface {
+  name: string;
+  address: string;
+  virtual: boolean;
+}
+
+export interface NetworkState {
+  interfaces: NetInterface[];
+  /** Interface actually in use, or null when the machine has no usable network. */
+  active: NetInterface | null;
+  port: number | null;
+  error: string | null;
+}
+
+/** A share as the renderer sees it. */
+export interface ShareView extends Omit<Share, 'token' | 'statSize' | 'statMtimeMs'> {
+  url: string | null;
+  qr: string | null;
+}
+
+export type TransferStatus = 'active' | 'done' | 'aborted' | 'interrupted';
+
+export interface Transfer {
+  id: string;
+  shareId: string;
+  version: number;
+  device: string;
+  bytes: number;
+  total: number;
+  /** Bytes per second, smoothed. */
+  speed: number;
+  startedAt: number;
+  status: TransferStatus;
+}
+
+export interface AppState {
+  shares: ShareView[];
+  network: NetworkState;
+  settings: Settings;
+}
+
+/** The API exposed by the preload as `window.filehop`. */
+export interface FileHopApi {
+  getState(): Promise<AppState>;
+  pickFiles(): Promise<void>;
+  addFiles(files: File[]): Promise<{ added: number; rejected: string[] }>;
+  removeShare(id: string): Promise<void>;
+  setPaused(id: string, paused: boolean): Promise<void>;
+  regenerateToken(id: string): Promise<void>;
+  showInFolder(id: string): Promise<void>;
+  copyLink(id: string): Promise<void>;
+  setSettings(patch: Partial<Settings>): Promise<void>;
+  onState(cb: (state: AppState) => void): () => void;
+  onTransfers(cb: (transfers: Transfer[]) => void): () => void;
+}

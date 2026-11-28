@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>FileHop</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/_/app.css">
+<script src="/_/app.js" defer></script>
+</head>
+<body>
+<div class="banner" id="banner" role="status" hidden>
+  <span>New version available</span>
+  <button type="button" class="banner-btn" id="banner-update">Update</button>
+</div>
+
+<main class="wrap" id="main">
+  <section class="state" id="state">
+    <div class="state-icon" id="state-icon"><span class="spinner" aria-hidden="true"></span></div>
+    <h1 class="state-title" id="state-title">Connecting…</h1>
+    <p class="state-text" id="state-text">Reaching the computer that shared this file.</p>
+    <button type="button" class="btn primary state-btn" id="state-btn" hidden>Retry</button>
+  </section>
+
+  <section class="file" id="file" hidden>
+    <div class="file-icon" id="file-icon" aria-hidden="true"></div>
+    <h1 class="file-name" id="file-name"></h1>
+    <p class="file-meta"><span id="file-size"></span><span class="dot" aria-hidden="true">·</span><span id="file-type"></span></p>
+    <p class="file-version"><span class="badge" id="file-version"></span><span id="file-updated"></span></p>
+
+    <div class="notice" id="notice" role="status" hidden>
+      <div class="notice-icon" id="notice-icon" aria-hidden="true"></div>
+      <div>
+        <p class="notice-title" id="notice-title"></p>
+        <p class="notice-text" id="notice-text"></p>
+        <button type="button" class="link-btn" id="notice-btn" hidden></button>
+      </div>
+    </div>
+
+    <div class="transfer" id="transfer" role="status" hidden>
+      <div class="transfer-head">
+        <span class="transfer-title" id="transfer-title"></span>
+        <span class="transfer-pct" id="transfer-pct"></span>
+      </div>
+      <div class="track"><div class="fill" id="transfer-fill"></div></div>
+      <p class="transfer-detail" id="transfer-detail"></p>
+      <button type="button" class="link-btn" id="transfer-btn" hidden></button>
+    </div>
+
+    <p class="footnote">Shared from a computer on your Wi-Fi with FileHop. Nothing to install.</p>
+  </section>
+</main>
+
+<footer class="bar" id="bar" hidden>
+  <button type="button" class="btn secondary" id="btn-view" hidden>View</button>
+  <button type="button" class="btn primary" id="btn-download">Download</button>
+</footer>
+
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-labelledby="viewer-title" hidden>
+  <header class="viewer-bar">
+    <span class="viewer-title" id="viewer-title"></span>
+    <button type="button" class="icon-btn" id="viewer-close" aria-label="Close">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
+  </header>
+  <div class="viewer-body" id="viewer-body"></div>
+</div>
+
+<noscript><p class="noscript">Turn on JavaScript to see this file, or ask for the link again.</p></noscript>
+</body>
+</html>
