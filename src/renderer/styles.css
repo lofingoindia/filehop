@@ -328,6 +328,16 @@ button, select { font: inherit; color: inherit; }
 .file-icon-text { fill: var(--on-accent); font-weight: 700; font-family: inherit; }
 
 /* ---- dialogs & toast ---- */
+.setting-row { display: flex; align-items: center; gap: 10px; margin: 14px 0; }
+.empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.devices-button { margin: 8px 20px 0; align-self: start; }
+.dialog.device-panel { width: min(540px, calc(100vw - 48px)); }
+.device-panel > p { margin: 12px 0; }
+.dialog-head, .paired-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.paired-list { margin: 12px 0; padding: 0; list-style: none; }
+.paired-list li { padding: 8px 0; }
+.pairing-code { text-align: center; margin: 16px 0; }
+.pairing-code img { background: white; padding: 12px; }
 .dialog {
   border: 1px solid var(--line);
   border-radius: 16px;

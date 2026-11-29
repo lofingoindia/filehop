@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import fsp from 'node:fs/promises';
+import fs from 'node:fs';
 import {
   app,
   BrowserWindow,
@@ -9,23 +10,32 @@ import {
   ipcMain,
   Menu,
   nativeTheme,
+  nativeImage,
+  Tray,
   net,
   protocol,
+  powerMonitor,
+  safeStorage,
   session,
   shell,
   type IpcMainInvokeEvent,
 } from 'electron';
 import QRCode from 'qrcode';
-import type { AppState, NetworkState, Settings, Share, ShareView, Transfer } from '../shared/types';
+import type { AppState, DesktopPanel, NetworkState, Settings, Share, ShareView, Transfer } from '../shared/types';
 import { JsonStore, loadData } from './store';
 import { ShareManager } from './shares';
 import { listInterfaces, pickInterface } from './network';
 import { FileHopServer } from '../server/server';
+import { CompanionServer } from '../server/companion';
+import { DEVICE_ID, Devices, encryptedPairingStore } from './devices';
+import { readShellRequest, removeOldShellRequests, shellRequestId } from './shell';
 
 const APP_HOST = 'filehop';
+const STARTUP = '--filehop-startup';
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }]);
 
-if (!app.requestSingleInstanceLock()) {
+const initialShellRequest = shellRequestId(process.argv);
+if (!app.requestSingleInstanceLock({ shellRequest: initialShellRequest })) {
   app.quit();
 } else {
   main();
@@ -33,37 +43,67 @@ if (!app.requestSingleInstanceLock()) {
 
 function main(): void {
   const dataFile = path.join(app.getPath('userData'), 'filehop.json');
-  const data = loadData(dataFile);
+  let data: ReturnType<typeof loadData>;
+  try {
+    data = loadData(dataFile);
+  } catch (err) {
+    app.whenReady().then(() => {
+      dialog.showErrorBox('FileHop could not load its settings', (err as Error).message);
+      app.quit();
+    });
+    return;
+  }
   let settings: Settings = data.settings;
   const store = new JsonStore(dataFile);
   const manager = new ShareManager();
   const server = new FileHopServer(manager, path.join(app.getAppPath(), 'src', 'server', 'mobile'));
+  server.setPaused(settings.sharingPaused);
+  let companion: CompanionServer | null = null;
+  let companionPort: number | null = null;
+  let pairingError: string | null = null;
   let network: NetworkState = { interfaces: [], active: null, port: null, error: null };
   let win: BrowserWindow | null = null;
+  let tray: Tray | null = null;
+  let autoStartError: string | null = null;
+  let initialized = false;
+  let activateOnReady = !process.argv.includes(STARTUP);
+  const shellDirectory = path.join(process.env.LOCALAPPDATA ?? path.join(app.getPath('home'), 'AppData', 'Local'), 'FileHopShell');
+  const pendingShellRequests = initialShellRequest ? [initialShellRequest] : [];
   const qrCache = new Map<string, string>();
 
   const persist = () => store.save({ settings, shares: manager.list() });
-  manager.on('persist', persist);
+  const logFailure = (error: unknown) => console.error('FileHop background operation failed:', error);
+  manager.on('persist', () => void persist().catch(logFailure));
   manager.on('update', pushState);
-  manager.load(data.shares);
+
 
   // ---- network: bind to the chosen interface, follow IP changes --------------------------------
   let binding: Promise<void> = Promise.resolve();
+  let quitting = false;
   function rebind(force = false): Promise<void> {
-    binding = binding.then(async () => {
+    binding = binding.catch(logFailure).then(async () => {
+      if (quitting) return;
       const interfaces = listInterfaces();
       const active = pickInterface(interfaces, settings.interfaceName);
       const same =
-        !force && active?.address === network.active?.address && active?.name === network.active?.name && !network.error;
+        !force && active?.address === network.active?.address && active?.name === network.active?.name && network.port !== null && !network.error;
       network = { ...network, interfaces };
-      if (same) return pushState();
-      await server.stop();
-      network = { interfaces, active, port: null, error: null };
+      if (same) {
+        if (active && network.port && companion && !companionPort) await bindCompanion(active.address, network.port);
+        return pushState();
+      }
+      if (!active && network.error === 'not-connected' && !force) return pushState();
+      companionPort = null;
+      network = { interfaces, active: null, port: null, error: null };
+      pushState();
+      await Promise.all([server.stop(), companion?.stop()]);
       if (!active) {
         network.error = 'not-connected';
       } else {
         try {
           network.port = await server.listen(active.address, settings.port);
+          network.active = active;
+          await bindCompanion(active.address, network.port);
         } catch (err) {
           network.error = (err as Error).message;
         }
@@ -72,13 +112,26 @@ function main(): void {
     });
     return binding;
   }
-  let lastInterfaces = '';
-  setInterval(() => {
-    const now = JSON.stringify(listInterfaces());
-    if (now !== lastInterfaces) {
-      lastInterfaces = now;
-      void rebind();
+  async function bindCompanion(address: string, browserPort: number): Promise<void> {
+    if (!companion) return;
+    try {
+      companionPort = await companion.listen(address, browserPort + 1);
+      pairingError = null;
+    } catch (err) {
+      pairingError = 'Could not start the companion connection. Check the network and port settings.';
+      logFailure(err);
     }
+  }
+
+  let lastInterfaces = '';
+  const interfaceTimer = setInterval(() => {
+    const now = JSON.stringify(listInterfaces());
+    if (now !== lastInterfaces || (network.error !== null && network.error !== 'not-connected')) {
+      lastInterfaces = now;
+      void rebind().catch(logFailure);
+    } else if (companion && network.active && !companionPort) {
+      void rebind().catch(logFailure);
+    } else if (companion?.registry.list(true).length) pushState();
   }, 3000);
 
   // ---- state for the renderer ------------------------------------------------------------------
@@ -90,7 +143,7 @@ function main(): void {
   async function qrFor(url: string): Promise<string> {
     let qr = qrCache.get(url);
     if (!qr) {
-      const svg = await QRCode.toString(url, { type: 'svg', errorCorrectionLevel: 'M', margin: 0 });
+      const svg = await QRCode.toString(url, { type: 'svg', errorCorrectionLevel: 'M', margin: url.startsWith('filehop:') ? 4 : 0 });
       qr = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
       if (qrCache.size > 200) qrCache.clear();
       qrCache.set(url, qr);
@@ -101,11 +154,16 @@ function main(): void {
   async function buildState(): Promise<AppState> {
     const shares: ShareView[] = [];
     for (const s of manager.list()) {
-      const { token: _t, statSize: _s, statMtimeMs: _m, ...rest } = s;
+      const { token: _t, statSize: _s, statMtimeMs: _m, statCtimeMs: _c, statDev: _d, statIno: _i, ...rest } = s;
       const url = shareUrl(s);
       shares.push({ ...rest, url, qr: url ? await qrFor(url) : null });
     }
-    return { shares, network, settings };
+    return {
+      shares, network, settings,
+      devices: companion?.registry.list(!!companionPort) ?? [],
+      pairingError, pairingAvailable: !!companionPort,
+      companionPort, autoStartError,
+    };
   }
 
   let statePending = false;
@@ -114,6 +172,7 @@ function main(): void {
     statePending = true;
     setTimeout(async () => {
       statePending = false;
+      updateTray();
       if (win && !win.isDestroyed()) win.webContents.send('state', await buildState());
     }, 30);
   }
@@ -184,6 +243,17 @@ function main(): void {
     const url = shareUrl(shareArg(id));
     if (url) clipboard.writeText(url);
   });
+  handle('devices:invite', async () => {
+    if (!companion || !companionPort || !network.active) throw new Error('Connect this computer to your local network first.');
+    const offer = companion.registry.invite(network.active.address, companionPort);
+    return { qr: await qrFor(offer.url), expiresAt: offer.expiresAt };
+  });
+  handle('devices:cancel', () => companion?.registry.cancelInvite());
+  handle('devices:revoke', (id: unknown) => {
+    if (typeof id !== 'string' || !DEVICE_ID.test(id)) throw new Error('Unknown device');
+    return companion?.registry.revoke(id);
+  });
+  handle('app:quit', () => { setImmediate(() => app.quit()); });
   handle('settings:set', async (patch: unknown) => {
     const p = (patch ?? {}) as Partial<Settings>;
     const next = { ...settings };
@@ -195,10 +265,79 @@ function main(): void {
       if (p.interfaceName !== null && typeof p.interfaceName !== 'string') throw new Error('Invalid interface');
       next.interfaceName = p.interfaceName;
     }
+    if (p.autoStart !== undefined) {
+      if (typeof p.autoStart !== 'boolean') throw new Error('Invalid auto-start setting');
+      next.autoStart = p.autoStart;
+    }
+    if (p.sharingPaused !== undefined) {
+      if (typeof p.sharingPaused !== 'boolean') throw new Error('Invalid sharing setting');
+      next.sharingPaused = p.sharingPaused;
+    }
+    const reconfigure = next.interfaceName !== settings.interfaceName || next.port !== settings.port;
     settings = next;
+    server.setPaused(next.sharingPaused);
+    pushState();
     await persist();
-    await rebind(true);
+    if (p.autoStart !== undefined) reconcileAutoStart(true);
+    if (reconfigure) await rebind(true);
   });
+
+  // ---- Windows tray and login registration -----------------------------------------------------
+  function reconcileAutoStart(explicit = false): void {
+    if (process.platform !== 'win32' || !app.isPackaged) return;
+    const launch = { path: process.execPath, args: [STARTUP] };
+    try {
+      const current = app.getLoginItemSettings(launch);
+      if (explicit || !settings.autoStart || !current.openAtLogin) {
+        app.setLoginItemSettings({ ...launch, openAtLogin: settings.autoStart, enabled: settings.autoStart });
+      }
+      const actual = app.getLoginItemSettings(launch);
+      autoStartError = settings.autoStart && !actual.executableWillLaunchAtLogin
+        ? 'Windows has disabled FileHop startup. Check Startup apps in Windows Settings.' : null;
+    } catch (err) {
+      autoStartError = 'FileHop could not update Windows startup.';
+      logFailure(err);
+    }
+    pushState();
+  }
+
+  let trayStatus = '';
+  function updateTray(): void {
+    if (!tray || tray.isDestroyed()) return;
+    const status = settings.sharingPaused ? 'Sharing paused' : network.port ? 'Sharing available' : 'Waiting for local network';
+    if (trayStatus === status) return;
+    trayStatus = status;
+    tray.setToolTip(`FileHop · ${status}`);
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Open FileHop', click: () => showWindow() },
+      { label: `View sharing status (${status})`, click: () => showWindow('sharing') },
+      { label: 'Connected devices', click: () => showWindow('devices') },
+      { label: settings.sharingPaused ? 'Resume sharing' : 'Pause sharing', click: () => {
+        settings = { ...settings, sharingPaused: !settings.sharingPaused };
+        server.setPaused(settings.sharingPaused);
+        void persist().catch(logFailure);
+        pushState();
+      } },
+      { label: 'Settings', click: () => showWindow('settings') },
+      { type: 'separator' },
+      { label: 'Quit FileHop', click: () => app.quit() },
+    ]));
+  }
+
+  function showWindow(panel?: DesktopPanel): void {
+    if (!initialized || quitting) { activateOnReady = true; return; }
+    if (!win) createWindow();
+    const target = win!;
+    if (target.isMinimized()) target.restore();
+    const show = () => {
+      if (target.isDestroyed() || quitting) return;
+      target.show();
+      target.focus();
+      if (panel) target.webContents.send('navigate', panel);
+    };
+    if (target.webContents.isLoading()) target.webContents.once('did-finish-load', show);
+    else show();
+  }
 
   // ---- window ------------------------------------------------------------------------------------
   function createWindow(): void {
@@ -219,6 +358,13 @@ function main(): void {
       },
     });
     win.once('ready-to-show', () => win?.show());
+    win.on('close', (event) => {
+      if (quitting || !tray) return;
+      event.preventDefault();
+      companion?.registry.cancelInvite();
+      win?.hide();
+    });
+    win.on('query-session-end', () => void persist().catch(logFailure));
     win.on('closed', () => (win = null));
     void win.loadURL(`app://${APP_HOST}/index.html`);
   }
@@ -229,13 +375,31 @@ function main(): void {
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   });
 
-  app.on('second-instance', () => {
-    if (!win) return;
-    if (win.isMinimized()) win.restore();
-    win.focus();
+  async function importShellRequest(id: string): Promise<void> {
+    try {
+      const files = await readShellRequest(shellDirectory, id);
+      if (quitting) return;
+      const result = await addPaths(files);
+      if (!quitting && result.rejected.length && win && !win.isDestroyed()) {
+        await dialog.showMessageBox(win, {
+          type: 'warning', title: 'Some files could not be shared',
+          message: result.rejected.length === 1 ? 'One selected file could not be opened.' : `${result.rejected.length} selected files could not be opened.`,
+          detail: result.rejected.slice(0, 10).join('\n'),
+        });
+      }
+    } catch (err) { logFailure(err); }
+  }
+
+  app.on('second-instance', (_event, argv, _workingDirectory, data) => {
+    if (!argv.includes(STARTUP)) showWindow();
+    const forwarded = data && typeof data === 'object' && 'shellRequest' in data ? data.shellRequest : null;
+    const id = typeof forwarded === 'string' ? shellRequestId([`--filehop-shell=${forwarded}`]) : null;
+    if (!id || quitting) return;
+    if (initialized) void importShellRequest(id);
+    else if (pendingShellRequests.length < 64) pendingShellRequests.push(id);
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     const root = path.join(app.getAppPath(), 'dist', 'renderer');
     protocol.handle('app', (req) => {
       const file = path.normalize(path.join(root, decodeURIComponent(new URL(req.url).pathname)));
@@ -245,23 +409,53 @@ function main(): void {
     session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
     if (app.isPackaged && process.platform !== 'darwin') Menu.setApplicationMenu(null);
-    createWindow();
-    void rebind();
+    manager.load(data.shares);
+    try {
+      if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error('Windows secure storage is unavailable.');
+      const registry = await Devices.open(encryptedPairingStore(
+        path.join(app.getPath('userData'), 'filehop-devices'),
+        (plain) => safeStorage.encryptStringAsync(plain),
+        async (cipher) => (await safeStorage.decryptStringAsync(cipher)).result,
+      ));
+      companion = new CompanionServer(registry, manager, server, logFailure);
+      registry.on('change', pushState);
+    } catch (err) {
+      pairingError = 'FileHop could not open its secure pairing storage.';
+      logFailure(err);
+    }
+    if (quitting) return;
+    if (process.platform === 'win32') {
+      app.setAppUserModelId('app.filehop.desktop');
+      const icon = nativeImage.createFromBuffer(fs.readFileSync(path.join(app.getAppPath(), 'assets', 'filehop.png')));
+      tray = new Tray(icon);
+      tray.on('click', () => showWindow());
+      updateTray();
+      reconcileAutoStart();
+    }
+    initialized = true;
+    if (activateOnReady || !tray) showWindow();
+    for (const id of pendingShellRequests.splice(0)) void importShellRequest(id);
+    if (process.platform === 'win32') void removeOldShellRequests(shellDirectory).catch(logFailure);
+    powerMonitor.on('resume', () => void rebind(true).catch(logFailure));
+    void rebind().catch(logFailure);
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    showWindow();
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit();
+    if (!tray && process.platform !== 'darwin') app.quit();
   });
 
-  let quitting = false;
   app.on('before-quit', (e) => {
     if (quitting) return;
     quitting = true;
     e.preventDefault();
-    Promise.allSettled([manager.close(), server.close(), persist()]).finally(() => app.quit());
+    clearInterval(interfaceTimer);
+    tray?.destroy();
+    tray = null;
+    Promise.allSettled([manager.close(), binding.finally(() => Promise.allSettled([server.close(), companion?.stop(), companion?.registry.flush()]))])
+      .then(() => persist()).catch(logFailure).finally(() => app.quit());
   });
 }

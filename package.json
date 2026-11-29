@@ -25,7 +25,9 @@
     "dist": "npm run build && electron-builder --win nsis"
   },
   "dependencies": {
-    "qrcode": "^1.5.4"
+    "@homebridge/ciao": "^1.4.1",
+    "qrcode": "^1.5.4",
+    "selfsigned": "^5.5.0"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",
@@ -49,11 +51,23 @@
     },
     "files": [
       "out/src/**",
+      "assets/filehop.png",
       "dist/renderer/**",
       "src/server/mobile/**",
       "package.json"
     ],
+    "extraFiles": [
+      {
+        "from": "windows/shell/Register-Shell.ps1",
+        "to": "FileHopShell/Register-Shell.ps1"
+      },
+      {
+        "from": "resources/FileHopShell",
+        "to": "FileHopShell"
+      }
+    ],
     "win": {
+      "icon": "assets/filehop.ico",
       "target": [
         {
           "target": "nsis",
@@ -64,6 +78,7 @@
       ]
     },
     "nsis": {
+      "include": "windows/shell/Install.nsh",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,

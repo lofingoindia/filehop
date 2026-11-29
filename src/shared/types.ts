@@ -26,12 +26,18 @@ export interface Share {
   /** size and mtime at the moment `hash` was computed; used to spot unhashed edits. */
   statSize: number;
   statMtimeMs: number;
+  /** Added to the snapshot on registration or revalidation of an older record. */
+  statCtimeMs?: number;
+  statDev?: number;
+  statIno?: number;
 }
 
 export interface Settings {
   port: number;
   /** Preferred network interface name; null means "pick automatically". */
   interfaceName: string | null;
+  autoStart: boolean;
+  sharingPaused: boolean;
 }
 
 export interface NetInterface {
@@ -49,7 +55,7 @@ export interface NetworkState {
 }
 
 /** A share as the renderer sees it. */
-export interface ShareView extends Omit<Share, 'token' | 'statSize' | 'statMtimeMs'> {
+export interface ShareView extends Omit<Share, 'token' | 'statSize' | 'statMtimeMs' | 'statCtimeMs' | 'statDev' | 'statIno'> {
   url: string | null;
   qr: string | null;
 }
@@ -69,10 +75,26 @@ export interface Transfer {
   status: TransferStatus;
 }
 
+export interface DeviceView {
+  id: string;
+  name: string;
+  platform: 'Android';
+  pairedAt: number;
+  lastSeen: number;
+  reachable: boolean;
+}
+
+export type DesktopPanel = 'sharing' | 'devices' | 'settings';
+
 export interface AppState {
   shares: ShareView[];
   network: NetworkState;
   settings: Settings;
+  devices: DeviceView[];
+  pairingError: string | null;
+  pairingAvailable: boolean;
+  companionPort: number | null;
+  autoStartError: string | null;
 }
 
 /** The API exposed by the preload as `window.filehop`. */
@@ -86,6 +108,11 @@ export interface FileHopApi {
   showInFolder(id: string): Promise<void>;
   copyLink(id: string): Promise<void>;
   setSettings(patch: Partial<Settings>): Promise<void>;
+  inviteDevice(): Promise<{ qr: string; expiresAt: number }>;
+  cancelInvite(): Promise<void>;
+  revokeDevice(id: string): Promise<void>;
+  quit(): Promise<void>;
+  onNavigate(cb: (panel: DesktopPanel) => void): () => void;
   onState(cb: (state: AppState) => void): () => void;
   onTransfers(cb: (transfers: Transfer[]) => void): () => void;
 }

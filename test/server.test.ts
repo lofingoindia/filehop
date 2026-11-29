@@ -2,6 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { ShareManager } from '../src/main/shares';
@@ -32,6 +33,20 @@ after(async () => {
 });
 
 const base = () => `${origin}/s/${share.id}/${share.token}`;
+
+test('listener retries an occupied port and rebinds after a stop', async (t) => {
+  const occupied = net.createServer();
+  await new Promise<void>((resolve) => occupied.listen(0, '127.0.0.1', resolve));
+  t.after(() => { occupied.close(); });
+  const preferred = (occupied.address() as net.AddressInfo).port;
+  const fresh = new FileHopServer(manager, path.join(__dirname, '..', '..', 'src', 'server', 'mobile'));
+  t.after(() => fresh.close());
+  const port = await fresh.listen('127.0.0.1', preferred);
+  assert.ok(port > preferred);
+  await fresh.stop();
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/`));
+  assert.equal(await fresh.listen('127.0.0.1', port), port);
+});
 
 test('parseRange handles the common forms', () => {
   assert.deepEqual(parseRange('bytes=0-9', 100), { start: 0, end: 9 });
@@ -137,6 +152,17 @@ test('Range requests return 206 with the right bytes', async () => {
   await bad.arrayBuffer();
 });
 
+test('an explicit old version and stale If-Match cannot serve current bytes', async () => {
+  for (const [suffix, headers] of [
+    ['?v=100', { Range: 'bytes=0-9' }],
+    ['', { 'If-Match': '"old"', Range: 'bytes=0-9' }],
+  ] as const) {
+    const response = await fetch(`${base()}/file${suffix}`, { headers });
+    assert.equal(response.status, 412);
+    assert.equal(response.headers.get('content-range'), null);
+  }
+});
+
 test('If-Range with a stale ETag returns the whole file', async () => {
   const r = await fetch(`${base()}/file`, { headers: { Range: 'bytes=0-9', 'If-Range': '"old"' } });
   assert.equal(r.status, 200);
@@ -159,6 +185,22 @@ test('a tracked download reports progress and completion', async () => {
   server.off('transfers', onT);
   assert.equal(seen[0], 'active');
   assert.equal(seen.at(-1), 'done');
+});
+
+test('parallel and overlapping ranges report one transfer and only count unique bytes', async () => {
+  const url = `${base()}/file?dl=1&c=parallel-client&x=parallel-0001`;
+  const request = async (range: string) => (await fetch(url, { headers: { Range: range } })).arrayBuffer();
+  await Promise.all([request('bytes=200-499'), request('bytes=400-799')]);
+  await new Promise((resolve) => setImmediate(resolve));
+  const transfer = () => server.transfers().filter((item) => item.id === 'parallel-0001');
+  assert.equal(transfer().length, 1);
+  assert.equal(transfer()[0].status, 'active');
+  assert.equal(transfer()[0].bytes, 600);
+  await Promise.all([request('bytes=800-'), request('bytes=0-299')]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(transfer().length, 1);
+  assert.equal(transfer()[0].status, 'done');
+  assert.equal(transfer()[0].bytes, 1000);
 });
 
 test('an unhashed edit makes downloads wait instead of serving a wrong ETag', async () => {
