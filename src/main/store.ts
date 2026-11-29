@@ -2,6 +2,7 @@ import fsSync from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import path from 'node:path';
+import type { Device } from './devices';
 import type { Settings, Share, VersionEntry } from '../shared/types';
 import { newShareToken } from './shares';
 
@@ -103,7 +104,7 @@ type Row = Record<string, SQLOutputValue>;
 export interface PairingState {
   schema: 1;
   identity: { id: string; key: string; cert: string };
-  devices: Array<{ id: string; name: string; fingerprint: string; pairedAt: number; lastSeen: number }>;
+  devices: Device[];
 }
 
 export interface PairingStore {
@@ -113,7 +114,7 @@ export interface PairingStore {
 }
 
 const APPLICATION_ID = 0x46484f50;
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
 
 function archiveLegacy(files: string[]): void {
   for (const file of files) {
@@ -140,6 +141,11 @@ export class DesktopStore {
       this.db.exec('PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
       if (version === 0) this.initialize(loadData(legacyFile));
       if (version < 2) this.migrateAccess();
+      if (version < 3) this.transaction(() => this.db.exec(`
+        ALTER TABLE devices ADD COLUMN platform TEXT NOT NULL DEFAULT 'Android' CHECK (platform IN ('Android', 'Windows'));
+        ALTER TABLE devices ADD COLUMN remote_cipher BLOB;
+        PRAGMA user_version=3;
+      `));
       archiveLegacy([legacyFile, legacyFile + '.tmp', legacyFile + '.bak']);
     } catch (err) {
       this.db.close();
@@ -278,12 +284,20 @@ export class DesktopStore {
   pairing(
     legacyFile: string, encrypt: (plain: string) => Promise<Buffer>, decrypt: (cipher: Buffer) => Promise<string>,
   ): PairingStore {
+    const cache = new Map<string, { value: string; cipher: Buffer }>();
     const save = async (state: PairingState) => {
       const current = this.db.prepare('SELECT id, cert FROM desktop_identity WHERE singleton = 1').get();
       if (current && (current.id !== state.identity.id || current.cert !== state.identity.cert)) {
         throw new Error('FileHop desktop identity changed.');
       }
       const cipher = current ? null : await encrypt(state.identity.key);
+      const protectedRows = new Map<string, { value: string; cipher: Buffer }>();
+      for (const d of state.devices) {
+        if (!d.remote) continue;
+        const value = JSON.stringify({ remote: d.remote, enrollment: d.enrollment });
+        const cached = cache.get(d.id);
+        protectedRows.set(d.id, cached?.value === value ? cached : { value, cipher: await encrypt(value) });
+      }
       this.transaction(() => {
         if (cipher) this.db.prepare('INSERT INTO desktop_identity VALUES (1, ?, ?, ?)').run(state.identity.id, state.identity.cert, cipher);
         const incoming = new Set(state.devices.map((device) => device.id));
@@ -292,14 +306,17 @@ export class DesktopStore {
           if (!incoming.has(id as string)) remove.run(id);
         }
         const put = this.db.prepare(`
-          INSERT INTO devices VALUES (?, ?, ?, ?, ?)
+          INSERT INTO devices (id, name, fingerprint, paired_at, last_seen, platform, remote_cipher) VALUES (?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET name=excluded.name, fingerprint=excluded.fingerprint,
-            paired_at=excluded.paired_at, last_seen=excluded.last_seen
-          WHERE (name, fingerprint, paired_at, last_seen) IS NOT
-            (excluded.name, excluded.fingerprint, excluded.paired_at, excluded.last_seen)
+            paired_at=excluded.paired_at, last_seen=excluded.last_seen, platform=excluded.platform, remote_cipher=excluded.remote_cipher
+          WHERE (name, fingerprint, paired_at, last_seen, platform, remote_cipher) IS NOT
+            (excluded.name, excluded.fingerprint, excluded.paired_at, excluded.last_seen, excluded.platform, excluded.remote_cipher)
         `);
-        for (const d of state.devices) put.run(d.id, d.name, d.fingerprint, d.pairedAt, d.lastSeen);
+        for (const d of state.devices) put.run(d.id, d.name, d.fingerprint, d.pairedAt, d.lastSeen, d.platform,
+          protectedRows.get(d.id)?.cipher ?? null);
       });
+      cache.clear();
+      for (const [id, row] of protectedRows) cache.set(id, row);
     };
     return {
       load: async () => {
@@ -309,7 +326,23 @@ export class DesktopStore {
           return previous === null ? null : decrypt(Buffer.from(previous, 'base64'));
         }
         const key = await decrypt(Buffer.from(identity.key_cipher as Uint8Array));
-        const devices = this.db.prepare('SELECT id, name, fingerprint, paired_at AS pairedAt, last_seen AS lastSeen FROM devices ORDER BY rowid').all();
+        const rows = this.db.prepare('SELECT id, name, fingerprint, paired_at AS pairedAt, last_seen AS lastSeen, platform, remote_cipher FROM devices ORDER BY rowid').all();
+        const devices = [];
+        for (const { remote_cipher: stored, ...d } of rows) {
+          if (stored === null) devices.push(d);
+          else {
+            try {
+              const cipher = Buffer.from(stored as Uint8Array);
+              const value = await decrypt(cipher);
+              const { remote, enrollment } = JSON.parse(value);
+              cache.set(d.id as string, { value, cipher });
+              devices.push({ ...d, remote, enrollment });
+            } catch {
+              console.warn('FileHop could not decrypt a paired computer; pairing storage is unavailable.');
+              throw new Error('Unable to unlock paired computer credentials.');
+            }
+          }
+        }
         return JSON.stringify({ schema: 1, identity: { id: identity.id, cert: identity.cert, key }, devices });
       },
       save: (value) => save(JSON.parse(value) as PairingState),
@@ -317,7 +350,7 @@ export class DesktopStore {
         if (!this.db.prepare('SELECT 1 FROM desktop_identity').get()) await save(state);
         this.transaction(() => {
           this.db.exec(`
-            INSERT INTO share_recipients SELECT shares.id, devices.id FROM shares CROSS JOIN devices WHERE legacy_audience = 1;
+            INSERT INTO share_recipients SELECT shares.id, devices.id FROM shares CROSS JOIN devices WHERE legacy_audience = 1 AND devices.platform = 'Android';
             UPDATE shares SET legacy_audience = 0, audience = CASE
               WHEN EXISTS (SELECT 1 FROM share_recipients WHERE share_id = shares.id) THEN 'specific' ELSE 'only' END
             WHERE legacy_audience = 1;

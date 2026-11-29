@@ -68,7 +68,9 @@ test('legacy identity survives migration and revoked devices stay revoked', asyn
   let state: string | null = null;
   const original = await Devices.open({ load: async () => state, save: async (value) => { state = value; } });
   const code = new URL(original.invite('127.0.0.1', 8766).url).searchParams.get('code');
-  await original.pair({ ...phone, code });
+  const originalPair = original.pair({ ...phone, code });
+  await original.invitations.approve();
+  await originalPair;
   const key = randomBytes(32);
   const transform = (input: Buffer) => Buffer.from(input.map((value, index) => value ^ key[index % key.length]));
   const encrypt = async (plain: string) => transform(Buffer.from(plain));
@@ -79,6 +81,9 @@ test('legacy identity survives migration and revoked devices stay revoked', asyn
   await assert.rejects(Devices.open(db.pairing(legacy, async () => { throw new Error('failed'); }, decrypt)), /failed/);
   assert.equal(await fs.readFile(legacy, 'utf8'), previous);
   const migrated = await Devices.open(db.pairing(legacy, encrypt, decrypt));
+  migrated.on('pairing', () => {
+    if (migrated.invitations.pending()?.approved === false) void migrated.invitations.approve();
+  });
   assert.equal(migrated.pin, original.pin);
   assert.ok(migrated.authenticate(phone.id, 'Bearer ' + phone.credential));
   const imported = db.load().shares[0];
@@ -131,4 +136,32 @@ test('database corruption leaves the existing file and does not import stale rec
   assert.throws(open, /database/i);
   assert.equal(await fs.readFile(sqlite, 'utf8'), 'invalid sqlite');
   assert.ok(await fs.readFile(file, 'utf8'));
+});
+
+test('Windows enrollment stays inactive during restart and keeps both credentials protected', async (t) => {
+  const { open, legacy, sqlite } = await fixture(t);
+  const transform = (input: Buffer) => Buffer.from(input.map((value) => value ^ 0x95));
+  const encrypt = async (plain: string) => transform(Buffer.from(plain));
+  const decrypt = async (cipher: Buffer) => transform(cipher).toString();
+  const host = { id: 'a'.repeat(32), name: 'Test computer', platform: 'Windows' as const, pin: 'b'.repeat(64) };
+  const incomingCredential = randomBytes(32).toString('base64url');
+  const outgoing = randomBytes(32).toString('base64url');
+  const ticket = randomBytes(32).toString('base64url');
+  const endpoint = { address: '192.168.30.75', port: 8766 };
+  let db = open();
+  const first = await Devices.open(db.pairing(legacy, encrypt, decrypt));
+  await first.establish(host, incomingCredential, { ...endpoint, pin: host.pin, credential: outgoing },
+    { ticket, incomingCredential, expiresAt: Date.now() + 10_000 });
+  db.close();
+  const physical = await fs.readFile(sqlite);
+  for (const value of [incomingCredential, outgoing, ticket]) assert.equal(physical.includes(Buffer.from(value)), false);
+  db = open();
+  const restarted = await Devices.open(db.pairing(legacy, encrypt, decrypt));
+  assert.equal(restarted.enrollments()[0].enrollment?.ticket, ticket);
+  assert.equal(restarted.authenticate(host.id, 'Bearer ' + incomingCredential), null);
+  await restarted.updateEndpoint(host.id, endpoint, outgoing, true);
+  assert.equal(restarted.enrollments().length, 0);
+  assert.ok(restarted.authenticate(host.id, 'Bearer ' + incomingCredential));
+  assert.equal(restarted.authenticate(host.id, 'Bearer ' + outgoing), null);
+  db.close();
 });

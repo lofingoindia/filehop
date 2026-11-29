@@ -108,6 +108,9 @@ async function main() {
 
 async function desktop(name, dir) {
   const devices = await Devices.open({ load: async () => null, save: async () => {} });
+  devices.on('pairing', () => {
+    if (devices.invitations.pending()?.approved === false) void devices.invitations.approve().catch(console.error);
+  });
   const manager = new ShareManager({ stableIntervalMs: 25, sweepMs: 0 });
   const browser = new FileHopServer(manager, path.join(__dirname, '../src/server/mobile'));
   const api = new CompanionServer(devices, manager, browser, console.error);

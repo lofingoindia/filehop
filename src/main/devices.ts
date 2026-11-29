@@ -2,37 +2,44 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import { generate } from 'selfsigned';
-import type { DeviceView } from '../shared/types';
+import type { DeviceView, PeerEndpoint } from '../shared/types';
 import type { PairingStore } from './store';
 
-export const DEVICE_ID = /^[a-f0-9]{32}$/;
-const SECRET = /^[A-Za-z0-9_-]{43}$/;
-const DIGEST = /^[a-f0-9]{64}$/;
-const QR_LIFETIME = 120_000;
+import { Invitations, PairingError } from './invitations';
+import { DEVICE_ID, DIGEST, SECRET, peerEndpoint, peerIdentity, type PeerIdentity, type RemotePeer } from './peer-protocol';
+import { sameHex } from './spake2';
+export { DEVICE_ID, PairingError };
+
 const MAX_DEVICES = 64;
 const digest = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
-const matches = (a: string, b: string) => crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
 
 export interface DesktopIdentity {
   id: string;
   key: string;
   cert: string;
 }
-interface Device {
+
+export interface Enrollment {
+  ticket: string;
+  incomingCredential: string;
+  expiresAt: number;
+}
+
+export interface Device {
   id: string;
   name: string;
+  platform: PeerIdentity['platform'];
   fingerprint: string;
   pairedAt: number;
   lastSeen: number;
-}
-export class PairingError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(code); }
+  remote?: RemotePeer;
+  enrollment?: Enrollment;
 }
 
 export class Devices extends EventEmitter {
   readonly pin: string;
-  readonly name = os.hostname().trim().slice(0, 100) || 'FileHop';
-  private invitation: { hash: string; until: number } | null = null;
+  readonly name = os.hostname().replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 100).trim() || 'FileHop';
+  readonly invitations: Invitations;
   private operations: Promise<unknown> = Promise.resolve();
   private lastSaved = 0;
   private recentlyActive = new Map<string, number>();
@@ -47,6 +54,8 @@ export class Devices extends EventEmitter {
     const cert = new crypto.X509Certificate(identity.cert);
     if (!cert.checkPrivateKey(crypto.createPrivateKey(identity.key))) throw new Error('Invalid desktop identity');
     this.pin = crypto.createHash('sha256').update(cert.publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
+    this.invitations = new Invitations(this.card(), (peer, credential, remote) => this.establish(peer, credential, remote),
+      () => this.emit('pairing'), this.now);
   }
 
   static async open(store: PairingStore, now = Date.now): Promise<Devices> {
@@ -70,8 +79,17 @@ export class Devices extends EventEmitter {
           /[\u0000-\u001f\u007f]/.test(d.name) ||
           !Number.isSafeInteger(d.pairedAt) || d.pairedAt < 0 ||
           !Number.isSafeInteger(d.lastSeen) || d.lastSeen < 0) continue;
-        // An application restart cannot prove a phone is still reachable.
-        devices.set(d.id, d);
+        const platform = d.platform ?? 'Android';
+        const remote = d.remote;
+        const enrollment = d.enrollment;
+        if (platform !== 'Android' && platform !== 'Windows') continue;
+        if (platform === 'Windows' && (!peerEndpoint(remote) || !DIGEST.test(remote.pin ?? '') ||
+          !SECRET.test(remote.credential ?? ''))) continue;
+        if (platform === 'Android' && (remote || enrollment)) continue;
+        if (enrollment && (!SECRET.test(enrollment.ticket ?? '') || !SECRET.test(enrollment.incomingCredential ?? '') ||
+          !Number.isSafeInteger(enrollment.expiresAt) || digest(enrollment.incomingCredential) !== d.fingerprint)) continue;
+        devices.set(d.id, { id: d.id, name: d.name, platform, fingerprint: d.fingerprint,
+          pairedAt: d.pairedAt, lastSeen: d.lastSeen, remote, enrollment });
       }
       if (devices.size > MAX_DEVICES) throw new Error('Pairing storage exceeds the device limit');
       if (devices.size !== record.devices.length) console.warn('FileHop ignored invalid or ambiguous device records.');
@@ -98,15 +116,10 @@ export class Devices extends EventEmitter {
     return registry;
   }
 
-  invite(host: string, port: number): { url: string; expiresAt: number } {
-    const code = crypto.randomBytes(32).toString('base64url');
-    const until = this.now() + QR_LIFETIME;
-    this.invitation = { hash: digest(code), until };
-    const q = new URLSearchParams({ host, port: String(port), id: this.identity.id, pin: this.pin, code, until: String(until) });
-    return { url: `filehop://pair/v1?${q}`, expiresAt: until };
-  }
+  card(): PeerIdentity { return { id: this.identity.id, name: this.name, platform: 'Windows', pin: this.pin }; }
 
-  cancelInvite(): void { this.invitation = null; }
+  invite(host: string, port: number) { return this.invitations.create(host, port); }
+  cancelInvite(): void { this.invitations.cancel(); }
 
   disconnect(): void {
     this.cancelInvite();
@@ -115,26 +128,47 @@ export class Devices extends EventEmitter {
 
   pair(input: unknown): Promise<void> {
     if (!input || typeof input !== 'object') throw new PairingError(400, 'invalid-pairing');
-    const { id, name, code, credential } = input as Partial<Record<string, unknown>>;
-    if (typeof id !== 'string' || !DEVICE_ID.test(id) || typeof code !== 'string' || !SECRET.test(code) ||
-      typeof credential !== 'string' || !SECRET.test(credential) || typeof name !== 'string' ||
-      !name.trim() || name.length > 100 || /[\u0000-\u001f\u007f]/.test(name)) throw new PairingError(400, 'invalid-pairing');
+    return this.invitations.legacy(input as Record<string, unknown>);
+  }
 
+  establish(peer: PeerIdentity, credential: string, remote?: RemotePeer, enrollment?: Enrollment): Promise<void> {
     return this.serialize(async () => {
-      const invite = this.invitation;
-      if (!invite || invite.until <= this.now() || !matches(invite.hash, digest(code))) {
-        throw new PairingError(410, 'invitation-unavailable');
-      }
-      if (!this.devices.has(id) && this.devices.size >= MAX_DEVICES) throw new PairingError(409, 'device-limit');
-      const previous = this.devices.get(id);
+      if (!peerIdentity(peer) || !SECRET.test(credential) || peer.id === this.identity.id ||
+        (peer.platform === 'Windows' ? !remote : !!remote)) throw new PairingError(400, 'invalid-pairing');
+      if (this.devices.has(peer.id)) throw new PairingError(409, 'already-paired');
+      if (this.devices.size >= MAX_DEVICES) throw new PairingError(409, 'device-limit');
       const at = this.now();
-      const next = new Map(this.devices).set(id, { id, name: name.trim(), fingerprint: digest(credential), pairedAt: at, lastSeen: at });
+      const next = new Map(this.devices).set(peer.id, {
+        id: peer.id, name: peer.name, platform: peer.platform, fingerprint: digest(credential), pairedAt: at, lastSeen: at, remote, enrollment,
+      });
       await this.save(next);
-      if (this.invitation === invite) this.invitation = null;
       this.devices = next;
-      this.recentlyActive.set(id, at);
-      if (previous && previous.fingerprint !== next.get(id)!.fingerprint) this.emit('revoked', id);
+      if (!enrollment) this.recentlyActive.set(peer.id, at);
       this.emit('change');
+    });
+  }
+
+  outbound(id: string): Device | undefined {
+    const device = this.devices.get(id);
+    return device?.platform === 'Windows' ? device : undefined;
+  }
+
+  enrollments(): Device[] { return [...this.devices.values()].filter((d) => d.enrollment); }
+
+  updateEndpoint(id: string, endpoint: PeerEndpoint, credential: string, activate = false): Promise<void> {
+    return this.serialize(async () => {
+      const device = this.outbound(id);
+      if (!device?.remote || device.remote.credential !== credential) throw new Error('This computer is no longer paired.');
+      const at = this.now();
+      if (activate || endpoint.address !== device.remote.address || endpoint.port !== device.remote.port) {
+        const next = new Map(this.devices).set(id, {
+          ...device, remote: { ...device.remote, ...endpoint }, enrollment: activate ? undefined : device.enrollment,
+          ...(activate ? { pairedAt: at, lastSeen: at } : {}),
+        });
+        await this.save(next);
+        this.devices = next;
+      }
+      if (activate || !device.enrollment) this.markActive(this.devices.get(id)!);
     });
   }
 
@@ -154,28 +188,32 @@ export class Devices extends EventEmitter {
 
   authenticate(id: string | string[] | undefined, header: string | undefined) {
     const device = typeof id === 'string' && DEVICE_ID.test(id) ? this.devices.get(id) : undefined;
-    if (!device || !header?.startsWith('Bearer ')) return null;
+    if (!device || device.enrollment || !header?.startsWith('Bearer ')) return null;
     const credential = header.slice(7);
-    if (!SECRET.test(credential) || !matches(device.fingerprint, digest(credential))) return null;
+    if (!SECRET.test(credential) || !sameHex(device.fingerprint, digest(credential))) return null;
     const fingerprint = device.fingerprint;
     const deviceId = device.id;
     const current = () => this.devices.get(deviceId)?.fingerprint === fingerprint;
+    this.markActive(device);
+    return { id: deviceId, current };
+  }
+
+  private markActive(device: Device): void {
     const at = this.now();
-    this.recentlyActive.set(deviceId, at);
-    if (at - device.lastSeen >= 10_000) {
-      device.lastSeen = at;
-      this.emit('change');
-    }
+    const wasReachable = at - (this.recentlyActive.get(device.id) ?? Number.NEGATIVE_INFINITY) < 90_000;
+    this.recentlyActive.set(device.id, at);
+    const changed = at - device.lastSeen >= 10_000;
+    if (changed) device.lastSeen = at;
+    if (!wasReachable || changed) this.emit('change');
     if (at - this.lastSaved >= 300_000) {
       this.lastSaved = at;
       void this.serialize(() => this.save(this.devices)).catch(() => { this.lastSaved = 0; });
     }
-    return { id: deviceId, current };
   }
 
   list(online: boolean): DeviceView[] {
-    return [...this.devices.values()].map(({ id, name, pairedAt, lastSeen }) => ({
-      id, name, platform: 'Android', pairedAt, lastSeen, reachable: online && this.now() - (this.recentlyActive.get(id) ?? Number.NEGATIVE_INFINITY) < 90_000,
+    return [...this.devices.values()].filter((d) => !d.enrollment).map(({ id, name, platform, pairedAt, lastSeen }) => ({
+      id, name, platform, pairedAt, lastSeen, reachable: online && this.now() - (this.recentlyActive.get(id) ?? Number.NEGATIVE_INFINITY) < 90_000,
     }));
   }
 

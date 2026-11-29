@@ -26,10 +26,13 @@
   },
   "dependencies": {
     "@homebridge/ciao": "^1.4.1",
+    "@noble/curves": "1.9.7",
+    "multicast-dns": "7.2.5",
     "qrcode": "^1.5.4",
     "selfsigned": "^5.5.0"
   },
   "devDependencies": {
+    "@types/multicast-dns": "7.2.4",
     "@types/node": "^24.19.4",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.3",

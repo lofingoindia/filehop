@@ -28,6 +28,8 @@ import { listInterfaces, pickInterface } from './network';
 import { FileHopServer } from '../server/server';
 import { CompanionServer } from '../server/companion';
 import { DEVICE_ID, Devices } from './devices';
+import { DesktopPeers } from './peers';
+import { pairingCode, parsePeerAddress } from './peer-protocol';
 import { readShellRequest, removeOldShellRequests, shellRequestId } from './shell';
 
 const APP_HOST = 'filehop';
@@ -67,6 +69,7 @@ function main(): void {
   server.setPaused(settings.sharingPaused);
   let companion: CompanionServer | null = null;
   let companionPort: number | null = null;
+  let peers: DesktopPeers | null = null;
   let pairingError: string | null = null;
   let network: NetworkState = { interfaces: [], active: null, port: null, error: null };
   let win: BrowserWindow | null = null;
@@ -158,8 +161,10 @@ function main(): void {
     if (!qr) {
       const svg = await QRCode.toString(url, { type: 'svg', errorCorrectionLevel: 'M', margin: url.startsWith('filehop:') ? 4 : 0 });
       qr = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-      if (qrCache.size > 200) qrCache.clear();
-      qrCache.set(url, qr);
+      if (!url.startsWith('filehop:')) {
+        if (qrCache.size > 200) qrCache.clear();
+        qrCache.set(url, qr);
+      }
     }
     return qr;
   }
@@ -174,6 +179,10 @@ function main(): void {
       network: { ...network }, settings,
       devices: companion?.registry.list(!!companionPort) ?? [],
       pairingError, pairingAvailable: !!companionPort,
+      incomingPairing: companion?.registry.invitations.pending() ?? null,
+      outgoingPairings: companion?.registry.enrollments().map(({ id, name, platform, enrollment }) => ({
+        id, name, platform, expiresAt: enrollment!.expiresAt,
+      })) ?? [],
       companionPort, autoStartError,
     };
     return { ...snapshot, shares: await Promise.all(shares) };
@@ -283,9 +292,25 @@ function main(): void {
   handle('devices:invite', async () => {
     if (!companion || !companionPort || !network.active) throw new Error('Connect this computer to your local network first.');
     const offer = companion.registry.invite(network.active.address, companionPort);
-    return { qr: await qrFor(offer.url), expiresAt: offer.expiresAt };
+    return { qr: await qrFor(offer.url), code: offer.code, expiresAt: offer.expiresAt };
   });
   handle('devices:cancel', () => companion?.registry.cancelInvite());
+  const requirePeers = () => {
+    if (!peers) throw new Error('Secure device storage is unavailable.');
+    return peers;
+  };
+  const knownId = (id: unknown) => {
+    if (typeof id !== 'string' || !DEVICE_ID.test(id)) throw new Error('Unknown device');
+    return id;
+  };
+  handle('devices:copy-code', (input: unknown) => clipboard.writeText(pairingCode(input)));
+  handle('devices:approve', (id: unknown) => requirePeers().registry.invitations.approve(knownId(id)));
+  handle('devices:find', () => requirePeers().scan());
+  handle('devices:begin', (address: unknown, code: unknown, expected?: unknown) =>
+    requirePeers().begin(parsePeerAddress(address), code, expected === undefined ? undefined : knownId(expected)));
+  handle('devices:finish', (id: unknown, address?: unknown) =>
+    requirePeers().finish(knownId(id), address ? parsePeerAddress(address) : undefined));
+  handle('devices:withdraw', (id: unknown) => requirePeers().cancel(knownId(id)));
   handle('devices:revoke', (id: unknown) => {
     if (typeof id !== 'string' || !DEVICE_ID.test(id)) throw new Error('Unknown device');
     return companion?.registry.revoke(id);
@@ -470,6 +495,9 @@ function main(): void {
         async (cipher) => (await safeStorage.decryptStringAsync(cipher)).result,
       ));
       companion = new CompanionServer(registry, manager, server, logFailure);
+      peers = new DesktopPeers(registry, () => network.active && companionPort ?
+        { address: network.active.address, port: companionPort } : null);
+      registry.on('pairing', pushState);
       registry.on('change', pushState);
       registry.on('removed', (id: string) => manager.forgetDevice(id));
     } catch (err) {

@@ -81,10 +81,31 @@ export interface Transfer {
   status: TransferStatus;
 }
 
+export type DevicePlatform = 'Android' | 'Windows';
+
+export interface PeerEndpoint {
+  address: string;
+  port: number;
+}
+
+export interface NearbyDevice extends PeerEndpoint {
+  id: string;
+  name: string;
+}
+
+export interface PendingPairing {
+  id: string;
+  name: string;
+  platform: DevicePlatform;
+  expiresAt: number;
+  approved: boolean;
+  approval: string;
+}
+
 export interface DeviceView {
   id: string;
   name: string;
-  platform: 'Android';
+  platform: DevicePlatform;
   pairedAt: number;
   lastSeen: number;
   reachable: boolean;
@@ -98,6 +119,8 @@ export interface AppState {
   settings: Settings;
   devices: DeviceView[];
   pairingError: string | null;
+  incomingPairing: PendingPairing | null;
+  outgoingPairings: Array<Omit<PendingPairing, 'approved' | 'approval'>>;
   pairingAvailable: boolean;
   companionPort: number | null;
   autoStartError: string | null;
@@ -116,7 +139,13 @@ export interface FileHopApi {
   showInFolder(id: string): Promise<void>;
   copyLink(id: string): Promise<void>;
   setSettings(patch: Partial<Settings>): Promise<void>;
-  inviteDevice(): Promise<{ qr: string; expiresAt: number }>;
+  inviteDevice(): Promise<{ qr: string; code: string; expiresAt: number }>;
+  approvePairing(approval: string): Promise<void>;
+  copyPairingCode(code: string): Promise<void>;
+  findDevices(): Promise<NearbyDevice[]>;
+  beginPairing(address: string, code: string, expected?: string): Promise<Omit<PendingPairing, 'approved' | 'approval'>>;
+  finishPairing(id: string, address?: string): Promise<'waiting' | 'paired'>;
+  cancelPairing(id: string): Promise<void>;
   cancelInvite(): Promise<void>;
   revokeDevice(id: string): Promise<void>;
   quit(): Promise<void>;
