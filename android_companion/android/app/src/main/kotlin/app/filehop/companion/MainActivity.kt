@@ -70,6 +70,30 @@ class MainActivity : FlutterActivity() {
                             downloads.action(call.argument<Int>("id")!!, call.argument<String>("action")!!)
                             null
                         }
+                        "downloadUri" -> downloads.completed(call.argument<Int>("id")!!).getString("uri")
+                        "readDownload" -> {
+                            val entry = downloads.completed(call.argument<Int>("id")!!)
+                            val limit = call.argument<Int>("limit")!!
+                            val truncate = call.argument<Boolean>("truncate") == true
+                            require(limit in 1..(64 * 1024 * 1024))
+                            val input = contentResolver.openInputStream(Uri.parse(entry.getString("uri")))
+                                ?: throw IOException("This download is no longer available.")
+                            input.use {
+                                val out = java.io.ByteArrayOutputStream()
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = it.read(buffer)
+                                    if (n < 0) break
+                                    if (out.size() + n > limit) {
+                                        if (!truncate) throw FileHopError("large-preview", "This file is too large to show here. Open it in another app.")
+                                        out.write(buffer, 0, limit - out.size())
+                                        break
+                                    }
+                                    out.write(buffer, 0, n)
+                                }
+                                out.toByteArray()
+                            }
+                        }
                         "openDownload", "shareDownload", "exportDownload" -> {
                             val entry = downloads.completed(call.argument<Int>("id")!!)
                             runOnUiThread {

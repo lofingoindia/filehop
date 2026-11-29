@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +9,7 @@ import 'computer_picker.dart';
 import 'demo.dart';
 import 'downloads.dart';
 import 'protocol.dart';
+import 'viewer.dart';
 import 'widgets.dart';
 
 void main() =>
@@ -44,6 +44,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool loading = true;
   String? error, selectedId;
   bool searching = false;
+  int downloadsToken = 0;
   String searchText = '';
   final searchController = TextEditingController();
   final searchFocus = FocusNode();
@@ -370,6 +371,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (!didPop) closeSearch();
       },
       child: Scaffold(
+        extendBody: true,
         appBar: onFiles
             ? PreferredSize(
                 preferredSize: const Size.fromHeight(68),
@@ -414,33 +416,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       )
                     : const Text('FileHop'),
               ),
-        body: switch (tab) {
-          1 => DownloadsScreen(api: widget.api),
-          2 => SettingsScreen(api: widget.api),
-          _ => filesTab(computer),
-        },
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: tab,
-          onDestinationSelected: (value) {
+        body: IndexedStack(
+          index: tab,
+          children: [
+            filesTab(computer),
+            DownloadsScreen(api: widget.api, refreshToken: downloadsToken),
+            SettingsScreen(api: widget.api),
+          ],
+        ),
+        bottomNavigationBar: FancyNavBar(
+          selected: tab,
+          onSelect: (value) {
             if (value != 0) closeSearch();
+            if (value == 1) downloadsToken++;
             setState(() => tab = value);
           },
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.folder_outlined),
-              selectedIcon: Icon(Icons.folder),
-              label: 'Files',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.download_outlined),
-              selectedIcon: Icon(Icons.download),
-              label: 'Downloads',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.settings_outlined),
-              selectedIcon: Icon(Icons.settings),
-              label: 'Settings',
-            ),
+          items: const [
+            NavItem(Icons.folder_outlined, Icons.folder, 'Files'),
+            NavItem(Icons.download_outlined, Icons.download, 'Downloads'),
+            NavItem(Icons.settings_outlined, Icons.settings, 'Settings'),
           ],
         ),
       ),
@@ -799,7 +793,7 @@ class _LibraryViewState extends State<LibraryView> {
             },
             child: ListView.builder(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
               itemCount: visible.isEmpty ? 1 : visible.length,
               itemBuilder: (context, index) {
                 if (visible.isEmpty) {
@@ -909,15 +903,78 @@ class FileScreen extends StatefulWidget {
 
 class _FileScreenState extends State<FileScreen> {
   SharedFile? file;
-  Uint8List? preview;
-  bool loading = false, previewing = false, startingDownload = false;
+  bool loading = false, startingDownload = false;
   String? error;
+  Download? dl;
+  Timer? poll;
 
   @override
   void initState() {
     super.initState();
     file = widget.initial;
     unawaited(refresh());
+  }
+
+  @override
+  void dispose() {
+    poll?.cancel();
+    super.dispose();
+  }
+
+  /// Follows one download until it stops, updating the progress card here.
+  Future<void> track(int id) async {
+    poll?.cancel();
+    Future<void> tick() async {
+      try {
+        final item = (await widget.api.downloads())
+            .where((d) => d.id == id)
+            .firstOrNull;
+        if (!mounted || item == null) return;
+        final wasActive = dl?.active ?? true;
+        setState(() => dl = item);
+        if (item.active) {
+          poll = Timer(const Duration(milliseconds: 900), tick);
+        } else if (item.completed && wasActive) {
+          showDone();
+        }
+      } catch (_) {
+        if (mounted) poll = Timer(const Duration(seconds: 2), tick);
+      }
+    }
+
+    await tick();
+  }
+
+  void showDone() {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('File downloaded successfully'),
+        action: SnackBarAction(
+          label: 'View',
+          onPressed: () {
+            if (!mounted) return;
+            unawaited(
+              Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => Scaffold(
+                    appBar: AppBar(
+                      toolbarHeight: 72,
+                      title: const PageTitle(
+                        'Downloads',
+                        'Saved in Downloads / FileHop on this phone',
+                      ),
+                    ),
+                    body: DownloadsScreen(api: widget.api),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> refresh() async {
@@ -928,10 +985,7 @@ class _FileScreenState extends State<FileScreen> {
     try {
       final value = await widget.api.metadata(widget.source);
       if (!mounted) return;
-      setState(() {
-        if (file?.sha256 != value.sha256 || !value.available) preview = null;
-        file = value;
-      });
+      setState(() => file = value);
     } catch (err) {
       if (mounted) setState(() => error = failure(err));
     } finally {
@@ -945,35 +999,14 @@ class _FileScreenState extends State<FileScreen> {
       error = null;
     });
     try {
-      await widget.api.startDownload(widget.source, widget.sourceName, value);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Added to Downloads'),
-          action: SnackBarAction(
-            label: 'View',
-            onPressed: () {
-              if (!mounted) return;
-              unawaited(
-                Navigator.of(context).push<void>(
-                  MaterialPageRoute(
-                    builder: (_) => Scaffold(
-                      appBar: AppBar(
-                        toolbarHeight: 72,
-                        title: const PageTitle(
-                          'Downloads',
-                          'Saved in Downloads / FileHop on this phone',
-                        ),
-                      ),
-                      body: DownloadsScreen(api: widget.api),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
+      final id = await widget.api.startDownload(
+        widget.source,
+        widget.sourceName,
+        value,
       );
+      if (!mounted) return;
+      dl = null;
+      unawaited(track(id));
     } catch (err) {
       if (mounted) setState(() => error = failure(err));
     } finally {
@@ -981,40 +1014,45 @@ class _FileScreenState extends State<FileScreen> {
     }
   }
 
-  Future<void> showPreview(SharedFile value) async {
-    setState(() {
-      previewing = true;
-      error = null;
-    });
-    try {
-      final bytes = await widget.api.preview(widget.source, value);
-      if (mounted && identical(file, value)) setState(() => preview = bytes);
-    } catch (err) {
-      if (mounted) setState(() => error = failure(err));
-    } finally {
-      if (mounted) setState(() => previewing = false);
-    }
+  /// Opens the full-screen viewer, fetching the verified file on demand.
+  Future<void> openPreview(SharedFile value) async {
+    final kind = viewKindOf(value.name, value.mime);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ViewerScreen(
+          name: value.name,
+          kind: kind,
+          loadBytes: () => widget.api.preview(
+            widget.source,
+            value,
+            limit: viewerLimit(kind),
+            kind: isTextLike(kind) ? 'text' : 'raw',
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final value = file;
-    final canPreview =
-        value != null &&
-        value.available &&
-        value.verifiable &&
-        (value.preview == 'text' ||
-            ((value.preview == 'image' || value.preview == 'pdf') &&
-                value.size <= 12 * 1024 * 1024));
+    final scheme = Theme.of(context).colorScheme;
+    final kind = value == null
+        ? ViewKind.other
+        : viewKindOf(value.name, value.mime);
+    final canDownload = value != null && value.available && value.verifiable;
+    final canPreview = canDownload && canPreviewRemote(kind, value.size);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('File details'),
+        toolbarHeight: 72,
+        title: PageTitle('File details', widget.sourceName),
         actions: [
           IconButton(
             tooltip: 'Check for updates',
-            onPressed: loading || previewing ? null : refresh,
+            onPressed: loading ? null : refresh,
             icon: const Icon(Icons.refresh),
           ),
+          const SizedBox(width: 4),
         ],
       ),
       body: ListView(
@@ -1037,13 +1075,6 @@ class _FileScreenState extends State<FileScreen> {
                         letterSpacing: -0.3,
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      widget.sourceName,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
                     const SizedBox(height: 14),
                     Wrap(
                       spacing: 8,
@@ -1058,86 +1089,100 @@ class _FileScreenState extends State<FileScreen> {
                           Icons.layers_outlined,
                           'Version ${value.version}',
                         ),
+                        if (kind != ViewKind.other)
+                          _InfoChip(Icons.visibility_outlined, kindLabel(kind)),
                       ],
                     ),
                     const SizedBox(height: 14),
                     Text(
                       'Updated ${dateTime(value.updatedAt)}',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
                     ),
                   ],
                 ),
               ),
             ),
-            const SizedBox(height: 4),
-            if (value.available && value.verifiable)
-              FilledButton.icon(
-                onPressed: loading || startingDownload
-                    ? null
-                    : () => download(value),
-                icon: const Icon(Icons.download_outlined),
-                label: Text(startingDownload ? 'Starting…' : 'Download'),
-              ),
+            if (dl != null) _DownloadProgress(dl!),
             if (value.available && !value.verifiable)
               const Notice(
                 'Update FileHop on the computer to enable verified downloads.',
                 isError: false,
               ),
-            if (canPreview) ...[
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: loading || previewing
-                    ? null
-                    : () => showPreview(value),
-                icon: const Icon(Icons.visibility_outlined),
-                label: const Text('Preview'),
+            if (canDownload && !canPreview && isMedia(kind))
+              const Notice(
+                'Download this file, then tap it in Downloads to play it here.',
+                isError: false,
               ),
-            ],
-            if (previewing) ...[
-              const SizedBox(height: 16),
-              const SkeletonPreview(),
-            ],
-            if (preview != null && value.preview == 'text') ...[
-              const SizedBox(height: 16),
-              if (value.size > preview!.length)
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 8),
-                  child: Text('Showing the first 64 KB.'),
-                ),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: SelectableText(
-                  utf8.decode(preview!, allowMalformed: true),
-                ),
-              ),
-            ],
-            if (preview != null && value.preview != 'text') ...[
-              const SizedBox(height: 16),
-              if (value.preview == 'pdf')
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 8),
-                  child: Text('First page'),
-                ),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: Image.memory(
-                  preview!,
-                  cacheWidth: 1440,
-                  errorBuilder: (_, _, _) =>
-                      const Text('Android could not display this image.'),
-                ),
-              ),
-            ],
           ],
           if (error != null) ...[const SizedBox(height: 12), Notice(error!)],
         ],
       ),
+      bottomNavigationBar: canDownload
+          ? Container(
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainer,
+                border: Border(
+                  top: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: 0.6),
+                  ),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    blurRadius: 16,
+                    offset: const Offset(0, -4),
+                  ),
+                ],
+              ),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  child: Row(
+                    children: [
+                      if (canPreview) ...[
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: loading
+                                ? null
+                                : () => openPreview(value),
+                            icon: const Icon(Icons.visibility_outlined),
+                            label: const Text('Preview'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                      ],
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed:
+                              loading ||
+                                  startingDownload ||
+                                  (dl?.active ?? false)
+                              ? null
+                              : () => download(value),
+                          icon: Icon(
+                            dl?.completed == true
+                                ? Icons.replay
+                                : Icons.download_outlined,
+                          ),
+                          label: Text(
+                            startingDownload
+                                ? 'Starting…'
+                                : (dl?.active ?? false)
+                                ? 'Downloading…'
+                                : dl?.completed == true
+                                ? 'Download again'
+                                : 'Download',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          : null,
     );
   }
 }
@@ -1148,7 +1193,7 @@ class SettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
     children: [
       Card(
         child: Padding(
@@ -1273,3 +1318,86 @@ String statusLabel(String raw) => switch (raw) {
   'paused' => 'Sharing paused',
   _ => 'Unavailable',
 };
+
+/// Live download progress shown on the file page itself.
+class _DownloadProgress extends StatelessWidget {
+  const _DownloadProgress(this.item);
+  final Download item;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final (title, tone) = switch (item.status) {
+      'queued' => ('Waiting to start…', Tone.busy),
+      'downloading' => ('Downloading', Tone.busy),
+      'verifying' => ('Verifying file', Tone.busy),
+      'publishing' => ('Saving file', Tone.busy),
+      'completed' => ('Downloaded', Tone.good),
+      'paused' => ('Paused', Tone.warn),
+      'interrupted' => ('Interrupted', Tone.warn),
+      'cancelled' => ('Cancelled', Tone.warn),
+      _ => ('Download failed', Tone.bad),
+    };
+    final percent = (item.fraction * 100).round();
+    final detail = switch (item.status) {
+      'downloading' =>
+        '${fileSize(item.bytes)} of ${fileSize(item.size)}${item.speed > 0 ? ' · ${fileSize(item.speed)}/s' : ''}',
+      'completed' => 'Saved in Downloads / FileHop',
+      'failed' => item.error ?? 'Open Downloads to retry.',
+      _ => fileSize(item.size),
+    };
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                IconBadge(
+                  item.completed
+                      ? Icons.check_circle_outline
+                      : Icons.downloading_outlined,
+                  size: 40,
+                  color: toneColor(context, tone),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+                StatusPill(item.completed ? 'Done' : '$percent%', tone),
+              ],
+            ),
+            if (item.active || item.status == 'paused') ...[
+              const SizedBox(height: 14),
+              TweenAnimationBuilder<double>(
+                tween: Tween(end: item.status == 'queued' ? 0 : item.fraction),
+                duration: const Duration(milliseconds: 600),
+                curve: Curves.easeOutCubic,
+                builder: (_, value, _) => item.status == 'queued'
+                    ? const LinearProgressIndicator()
+                    : LinearProgressIndicator(value: value),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Text(
+              detail,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: item.status == 'failed'
+                    ? scheme.error
+                    : scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

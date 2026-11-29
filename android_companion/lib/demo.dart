@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:archive/archive.dart';
+import 'package:excel/excel.dart' as xl;
 import 'package:flutter/services.dart';
 
 import 'protocol.dart';
+import 'viewer.dart';
 
 /// Set to `true` to run the app with built-in sample computers, files and
 /// downloads (no real connection needed) so every screen can be reviewed.
@@ -23,6 +26,25 @@ class DemoFileHop extends FileHop {
     ];
     _files = {
       'a' * 32: [
+        _file(
+          8,
+          'FileHop-beta.apk',
+          'application/vnd.android.package-archive',
+          24500000,
+          4,
+          60 * 2,
+        ),
+        _file(9, 'Sales Q3.csv', 'text/csv', 5400, 2, 80),
+        _file(10, 'config.json', 'application/json', 420, 3, 100),
+        _file(
+          16,
+          'Proposal.docx',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          18000,
+          1,
+          130,
+        ),
+        _file(17, 'Podcast.mp3', 'audio/mpeg', 14000000, 1, 160),
         _file(1, 'Q3 Report.pdf', 'application/pdf', 2400000, 3, 4),
         _file(2, 'Beach Trip.jpg', 'image/jpeg', 4800000, 1, 30),
         _file(3, 'Meeting Notes.txt', 'text/plain', 8200, 7, 90),
@@ -70,6 +92,86 @@ class DemoFileHop extends FileHop {
       'c' * 32: [_file(21, 'Logo Final.png', 'image/png', 640000, 2, 60 * 30)],
     };
     _downloads = [
+      _Dl(
+        8,
+        'FileHop-beta.apk',
+        'Aditya’s Laptop',
+        24500000,
+        'completed',
+        bytes: 24500000,
+        startedAt: ago(5),
+        completedAt: ago(4),
+      ),
+      _Dl(
+        20,
+        'Budget 2026.xlsx',
+        'Aditya’s Laptop',
+        310000,
+        'completed',
+        bytes: 310000,
+        startedAt: ago(90),
+        completedAt: ago(89),
+      ),
+      _Dl(
+        21,
+        'Sales Q3.csv',
+        'Aditya’s Laptop',
+        5400,
+        'completed',
+        bytes: 5400,
+        startedAt: ago(110),
+        completedAt: ago(109),
+      ),
+      _Dl(
+        22,
+        'Proposal.docx',
+        'Aditya’s Laptop',
+        18000,
+        'completed',
+        bytes: 18000,
+        startedAt: ago(130),
+        completedAt: ago(129),
+      ),
+      _Dl(
+        23,
+        'config.json',
+        'Aditya’s Laptop',
+        420,
+        'completed',
+        bytes: 420,
+        startedAt: ago(150),
+        completedAt: ago(149),
+      ),
+      _Dl(
+        24,
+        'Meeting Notes.txt',
+        'Aditya’s Laptop',
+        8200,
+        'completed',
+        bytes: 8200,
+        startedAt: ago(170),
+        completedAt: ago(169),
+      ),
+      _Dl(
+        25,
+        'Intro.mp4',
+        'Aditya’s Laptop',
+        9000000,
+        'completed',
+        bytes: 9000000,
+        startedAt: ago(190),
+        completedAt: ago(189),
+      ),
+      _Dl(
+        26,
+        'Podcast.mp3',
+        'Aditya’s Laptop',
+        14000000,
+        'completed',
+        bytes: 14000000,
+        startedAt: ago(210),
+        completedAt: ago(209),
+      ),
       _Dl(
         1,
         'Project Demo.mp4',
@@ -144,7 +246,6 @@ class DemoFileHop extends FileHop {
   late List<_Dl> _downloads;
   int _nextDownload = 100;
   int _paired = 0;
-  int _lastTick = DateTime.now().millisecondsSinceEpoch;
 
   static Map<String, Object?> _file(
     int n,
@@ -265,18 +366,7 @@ class DemoFileHop extends FileHop {
     return SharedFile.fromJson(_lookup(source));
   }
 
-  @override
-  Future<Uint8List> preview(FileSource source, SharedFile file) async {
-    await _delay(500);
-    if (file.preview == 'text') {
-      return Uint8List.fromList(
-        utf8.encode(
-          '${file.name}\n\nAttendees: Aditya, Priya, Rahul\n\n'
-          '- Finalise the Android redesign\n- Review the pairing flow\n'
-          '- Ship the beta to testers on Friday\n\nNext meeting: Monday, 10:30.',
-        ),
-      );
-    }
+  Future<Uint8List> _png() async {
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
     const size = ui.Size(720, 480);
@@ -303,6 +393,144 @@ class DemoFileHop extends FileHop {
     return data!.buffer.asUint8List();
   }
 
+  Uint8List _pdf() {
+    String page(String text) =>
+        'BT /F1 28 Tf 72 740 Td ($text) Tj ET BT /F1 14 Tf 72 700 Td (Sample page rendered inside FileHop.) Tj ET';
+    final objects = <String>[
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> >> >>',
+      '<< /Length ${page('Q3 Report').length} >>\nstream\n${page('Q3 Report')}\nendstream',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>',
+      '<< /Length ${page('Page two').length} >>\nstream\n${page('Page two')}\nendstream',
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ];
+    final out = StringBuffer('%PDF-1.4\n');
+    final offsets = <int>[];
+    for (var i = 0; i < objects.length; i++) {
+      offsets.add(out.length);
+      out.write('${i + 1} 0 obj\n${objects[i]}\nendobj\n');
+    }
+    final xref = out.length;
+    out.write('xref\n0 ${objects.length + 1}\n0000000000 65535 f \n');
+    for (final o in offsets) {
+      out.write('${o.toString().padLeft(10, '0')} 00000 n \n');
+    }
+    out.write(
+      'trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF',
+    );
+    return Uint8List.fromList(latin1.encode(out.toString()));
+  }
+
+  Uint8List _xlsx() {
+    final book = xl.Excel.createExcel();
+    final sales = book['Sheet1'];
+    sales.appendRow([
+      xl.TextCellValue('Month'),
+      xl.TextCellValue('Region'),
+      xl.TextCellValue('Revenue'),
+      xl.TextCellValue('Units'),
+    ]);
+    const regions = ['North', 'South', 'East', 'West'];
+    for (var i = 0; i < 24; i++) {
+      sales.appendRow([
+        xl.TextCellValue('2026-${(i % 12 + 1).toString().padLeft(2, '0')}'),
+        xl.TextCellValue(regions[i % 4]),
+        xl.IntCellValue(42000 + i * 1750),
+        xl.IntCellValue(310 + i * 12),
+      ]);
+    }
+    final summary = book['Summary'];
+    summary.appendRow([
+      xl.TextCellValue('Total revenue'),
+      xl.IntCellValue(1250000),
+    ]);
+    summary.appendRow([
+      xl.TextCellValue('Best region'),
+      xl.TextCellValue('East'),
+    ]);
+    return Uint8List.fromList(book.encode()!);
+  }
+
+  Uint8List _docx() {
+    String p(String t) => '<w:p><w:r><w:t>$t</w:t></w:r></w:p>';
+    final xml =
+        '<?xml version="1.0"?><w:document xmlns:w="w"><w:body>'
+        '${p('Project Proposal')}'
+        '${p('FileHop lets you move files from your computer to your phone over Wi-Fi.')}'
+        '${p('')}'
+        '${p('Goals')}'
+        '${p('1. Make sharing a one-tap action.')}'
+        '${p('2. Keep every file verified and private.')}'
+        '${p('3. Let people preview documents without leaving the app.')}'
+        '</w:body></w:document>';
+    final bytes = utf8.encode(xml);
+    final archive = Archive()
+      ..addFile(ArchiveFile('word/document.xml', bytes.length, bytes));
+    return Uint8List.fromList(ZipEncoder().encode(archive)!);
+  }
+
+  Future<Uint8List> _bytesFor(String name) async {
+    switch (viewKindOf(name)) {
+      case ViewKind.image:
+        return _png();
+      case ViewKind.pdf:
+        return _pdf();
+      case ViewKind.xlsx:
+        return _xlsx();
+      case ViewKind.docx:
+        return _docx();
+      case ViewKind.json:
+        return Uint8List.fromList(
+          utf8.encode(
+            '{"app":"FileHop","version":"0.1.0","features":["pairing","downloads","viewer"],"limits":{"preview":12582912,"text":1048576},"debug":false}',
+          ),
+        );
+      case ViewKind.csv:
+        final rows = StringBuffer('id,name,city,amount\n');
+        for (var i = 1; i <= 60; i++) {
+          rows.write('$i,"Customer, $i",City ${i % 7},${(i * 137) % 900}.50\n');
+        }
+        return Uint8List.fromList(utf8.encode(rows.toString()));
+      default:
+        return Uint8List.fromList(
+          utf8.encode(
+            '$name\n\nAttendees: Aditya, Priya, Rahul\n\n'
+            '- Finalise the Android redesign\n- Review the pairing flow\n'
+            '- Ship the beta to testers on Friday\n\nNext meeting: Monday, 10:30.',
+          ),
+        );
+    }
+  }
+
+  @override
+  Future<Uint8List> preview(
+    FileSource source,
+    SharedFile file, {
+    int? limit,
+    String? kind,
+  }) async {
+    await _delay(500);
+    return _bytesFor(file.name);
+  }
+
+  @override
+  Future<Uint8List> readDownload(
+    int id,
+    int limit, {
+    bool truncate = false,
+  }) async {
+    await _delay(250);
+    final d = _downloads.firstWhere((d) => d.id == id);
+    return _bytesFor(d.name);
+  }
+
+  @override
+  Future<String> downloadUri(int id) async {
+    await _delay(150);
+    return 'https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4';
+  }
+
   @override
   Future<int> startDownload(
     FileSource source,
@@ -327,8 +555,8 @@ class DemoFileHop extends FileHop {
 
   void _advance() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final seconds = (now - _lastTick) / 1000;
-    _lastTick = now;
+    // Each poll counts as about one second so the demo behaves the same everywhere.
+    const seconds = 1.0;
     for (final d in _downloads) {
       if (d.status == 'queued') {
         d.status = 'downloading';

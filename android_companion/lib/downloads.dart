@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 
 import 'widgets.dart';
 import 'protocol.dart';
+import 'viewer.dart';
 
 class DownloadsScreen extends StatefulWidget {
-  const DownloadsScreen({super.key, required this.api});
+  const DownloadsScreen({super.key, required this.api, this.refreshToken = 0});
   final FileHop api;
+  final int refreshToken;
 
   @override
   State<DownloadsScreen> createState() => _DownloadsScreenState();
@@ -26,6 +28,12 @@ class _DownloadsScreenState extends State<DownloadsScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(refresh());
+  }
+
+  @override
+  void didUpdateWidget(DownloadsScreen old) {
+    super.didUpdateWidget(old);
+    if (old.refreshToken != widget.refreshToken) unawaited(refresh());
   }
 
   @override
@@ -70,6 +78,27 @@ class _DownloadsScreenState extends State<DownloadsScreen>
     }
   }
 
+  Future<void> openViewer(Download item) async {
+    final kind = viewKindOf(item.name);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ViewerScreen(
+          name: item.name,
+          kind: kind,
+          loadBytes: () => widget.api.readDownload(
+            item.id,
+            viewerLimit(kind, local: true),
+            truncate: isTextLike(kind),
+          ),
+          loadMediaUri: () => widget.api.downloadUri(item.id),
+          onOpenExternal: () async {
+            await widget.api.downloadOutput(item.id, 'open');
+          },
+        ),
+      ),
+    );
+  }
+
   Future<void> action(Download item, String action) async {
     if (busy.contains(item.id)) return;
     if (action == 'delete' &&
@@ -94,7 +123,11 @@ class _DownloadsScreenState extends State<DownloadsScreen>
     if (!mounted) return;
     setState(() => busy.add(item.id));
     try {
-      if (['open', 'share', 'export'].contains(action)) {
+      if (action == 'open' &&
+          !item.isApk &&
+          viewKindOf(item.name) != ViewKind.other) {
+        await openViewer(item);
+      } else if (['open', 'share', 'export'].contains(action)) {
         final exported = await widget.api.downloadOutput(item.id, action);
         if (mounted && exported == true) {
           ScaffoldMessenger.of(context)
@@ -114,6 +147,36 @@ class _DownloadsScreenState extends State<DownloadsScreen>
         await refresh();
       }
     }
+  }
+
+  PopupMenuItem<String> menuItem(
+    String value,
+    IconData icon,
+    String label, {
+    bool danger = false,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return PopupMenuItem<String>(
+      value: value,
+      height: 48,
+      child: Row(
+        children: [
+          Icon(
+            icon,
+            size: 21,
+            color: danger ? scheme.error : scheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 14),
+          Text(
+            label,
+            style: TextStyle(
+              fontWeight: FontWeight.w600,
+              color: danger ? scheme.error : scheme.onSurface,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Tone toneOf(Download item) => switch (item.status) {
@@ -239,43 +302,67 @@ class _DownloadsScreenState extends State<DownloadsScreen>
                         tooltip: 'Actions for ${item.name}',
                         enabled: !busy.contains(item.id),
                         onSelected: (choice) => unawaited(action(item, choice)),
+                        icon: const Icon(Icons.more_vert),
+                        position: PopupMenuPosition.under,
+                        offset: const Offset(0, 4),
+                        color: scheme.surfaceContainerHigh,
+                        surfaceTintColor: Colors.transparent,
+                        elevation: 10,
+                        menuPadding: const EdgeInsets.symmetric(vertical: 6),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                          side: BorderSide(color: scheme.outlineVariant),
+                        ),
+                        popUpAnimationStyle: AnimationStyle(
+                          curve: Curves.easeOutCubic,
+                          duration: const Duration(milliseconds: 240),
+                          reverseDuration: const Duration(milliseconds: 140),
+                        ),
                         itemBuilder: (_) => [
                           if (item.active)
-                            const PopupMenuItem(
-                              value: 'pause',
-                              child: Text('Pause'),
+                            menuItem(
+                              'pause',
+                              Icons.pause_circle_outline,
+                              'Pause',
                             ),
                           if (item.resumable)
-                            PopupMenuItem(
-                              value: 'resume',
-                              child: Text(
-                                item.status == 'failed' ? 'Retry' : 'Resume',
-                              ),
+                            menuItem(
+                              'resume',
+                              item.status == 'failed'
+                                  ? Icons.replay
+                                  : Icons.play_circle_outline,
+                              item.status == 'failed' ? 'Retry' : 'Resume',
                             ),
                           if (item.active || item.resumable)
-                            const PopupMenuItem(
-                              value: 'cancel',
-                              child: Text('Cancel transfer'),
+                            menuItem(
+                              'cancel',
+                              Icons.close_rounded,
+                              'Cancel transfer',
                             ),
                           if (item.completed) ...[
-                            PopupMenuItem(
-                              value: 'open',
-                              child: Text(item.isApk ? 'Install' : 'Open'),
+                            menuItem(
+                              'open',
+                              item.isApk
+                                  ? Icons.system_update_alt
+                                  : Icons.open_in_new_rounded,
+                              item.isApk ? 'Install' : 'Open',
                             ),
-                            const PopupMenuItem(
-                              value: 'share',
-                              child: Text('Share'),
-                            ),
-                            const PopupMenuItem(
-                              value: 'export',
-                              child: Text('Export to…'),
+                            menuItem('share', Icons.share_outlined, 'Share'),
+                            menuItem(
+                              'export',
+                              Icons.save_alt_rounded,
+                              'Save to…',
                             ),
                           ],
-                          if (!item.active)
-                            const PopupMenuItem(
-                              value: 'delete',
-                              child: Text('Delete'),
+                          if (!item.active) ...[
+                            const PopupMenuDivider(height: 8),
+                            menuItem(
+                              'delete',
+                              Icons.delete_outline_rounded,
+                              'Delete',
+                              danger: true,
                             ),
+                          ],
                         ],
                       ),
                     ],

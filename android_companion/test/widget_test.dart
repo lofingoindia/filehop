@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:companion/demo.dart';
 import 'package:companion/main.dart';
 import 'package:companion/protocol.dart';
 import 'package:flutter/material.dart';
@@ -106,5 +107,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsNothing);
     expect(find.text('Workshop'), findsOneWidget);
+  });
+
+  testWidgets('downloading shows live progress on the file page', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: FileScreen(
+          api: DemoFileHop(),
+          source: FileSource.paired('a' * 32, 'f2'),
+          sourceName: 'Laptop',
+        ),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('Download'));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Downloading'), findsOneWidget);
+    expect(find.text('Downloaded'), findsNothing);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    expect(find.text('Downloaded'), findsOneWidget);
+    expect(find.text('File downloaded successfully'), findsOneWidget);
   });
 }

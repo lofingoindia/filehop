@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
 Future<bool> confirm(
@@ -652,6 +654,154 @@ class FilterPill extends StatelessWidget {
             ),
             child: Text(label),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class NavItem {
+  const NavItem(this.icon, this.selectedIcon, this.label);
+  final IconData icon, selectedIcon;
+  final String label;
+}
+
+/// Floating glass navigation bar: a frosted, translucent pill whose
+/// highlight glides (no overshoot) under the active tab.
+class FancyNavBar extends StatelessWidget {
+  const FancyNavBar({
+    super.key,
+    required this.items,
+    required this.selected,
+    required this.onSelect,
+  });
+  final List<NavItem> items;
+  final int selected;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
+    final step = items.length > 1 ? 2 / (items.length - 1) : 0.0;
+    final radius = BorderRadius.circular(28);
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: BackdropFilter(
+            filter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+            child: Container(
+              height: 66,
+              padding: const EdgeInsets.all(5),
+              decoration: BoxDecoration(
+                borderRadius: radius,
+                color: (dark ? Colors.white : Colors.white).withValues(
+                  alpha: dark ? 0.08 : 0.55,
+                ),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Colors.white.withValues(alpha: dark ? 0.12 : 0.65),
+                    Colors.white.withValues(alpha: dark ? 0.03 : 0.25),
+                  ],
+                ),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: dark ? 0.16 : 0.7),
+                ),
+              ),
+              child: Stack(
+                children: [
+                  AnimatedAlign(
+                    duration: const Duration(milliseconds: 420),
+                    curve: Curves.easeInOutCubicEmphasized,
+                    alignment: Alignment(-1 + step * selected, 0),
+                    child: FractionallySizedBox(
+                      widthFactor: 1 / items.length,
+                      heightFactor: 1,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(22),
+                          color: scheme.primary.withValues(alpha: 0.16),
+                          border: Border.all(
+                            color: scheme.primary.withValues(alpha: 0.28),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      for (var i = 0; i < items.length; i++)
+                        Expanded(
+                          child: _NavButton(
+                            item: items[i],
+                            active: i == selected,
+                            onTap: () => onSelect(i),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NavButton extends StatelessWidget {
+  const _NavButton({
+    required this.item,
+    required this.active,
+    required this.onTap,
+  });
+  final NavItem item;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    const duration = Duration(milliseconds: 300);
+    final color = active ? scheme.primary : scheme.onSurfaceVariant;
+    return Semantics(
+      button: true,
+      selected: active,
+      label: item.label,
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            TweenAnimationBuilder<Color?>(
+              tween: ColorTween(end: color),
+              duration: duration,
+              curve: Curves.easeOutCubic,
+              builder: (context, tint, _) => Icon(
+                active ? item.selectedIcon : item.icon,
+                color: tint,
+                size: 24,
+              ),
+            ),
+            const SizedBox(height: 2),
+            AnimatedDefaultTextStyle(
+              duration: duration,
+              curve: Curves.easeOutCubic,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                color: color,
+              ),
+              child: Text(item.label),
+            ),
+          ],
         ),
       ),
     );
