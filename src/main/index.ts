@@ -18,6 +18,7 @@ import {
   safeStorage,
   session,
   shell,
+  type Event,
   type IpcMainInvokeEvent,
 } from 'electron';
 import QRCode from 'qrcode';
@@ -42,16 +43,32 @@ const initialShellRequest = shellRequestId(process.argv);
 if (!app.requestSingleInstanceLock({ shellRequest: initialShellRequest })) {
   app.quit();
 } else {
-  main();
+  const pendingInstances: Array<{ argv: string[]; data: unknown }> = [];
+  const collect = (_event: Event, argv: string[], _directory: string, data: unknown) => {
+    if (pendingInstances.length < 64) pendingInstances.push({ argv, data });
+  };
+  app.on('second-instance', collect);
+  void app.whenReady().then(() => {
+    app.off('second-instance', collect);
+    main(pendingInstances);
+  }).catch((err: unknown) => {
+    console.error('FileHop startup failed:', err);
+    dialog.showErrorBox('FileHop could not start', 'Close FileHop and try opening it again.');
+    app.quit();
+  });
 }
 
-function main(): void {
+function main(pendingInstances: Array<{ argv: string[]; data: unknown }>): void {
   const profile = app.getPath('userData');
   let store: DesktopStore | undefined;
   let data: ReturnType<DesktopStore['load']>;
   try {
     fs.mkdirSync(profile, { recursive: true });
-    store = new DesktopStore(path.join(profile, 'filehop.sqlite'), path.join(profile, 'filehop.json'));
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('FileHop could not unlock the operating system’s secure storage.');
+    store = new DesktopStore(path.join(profile, 'filehop.sqlite'), path.join(profile, 'filehop.json'), {
+      encrypt: (text) => safeStorage.encryptString(text),
+      decrypt: (cipher) => safeStorage.decryptString(cipher),
+    });
     data = store.load();
   } catch (err) {
     store?.close();
@@ -525,7 +542,7 @@ function main(): void {
     } finally { importingShellRequests.delete(id); }
   }
 
-  app.on('second-instance', (_event, argv, _workingDirectory, data) => {
+  function secondInstance(argv: string[], data: unknown): void {
     if (!argv.includes(STARTUP)) showWindow();
     const forwarded = data && typeof data === 'object' && 'shellRequest' in data ? data.shellRequest : null;
     const id = typeof forwarded === 'string' ? shellRequestId([`--filehop-shell=${forwarded}`]) : null;
@@ -533,7 +550,9 @@ function main(): void {
     if (initialized) void importShellRequest(id);
     else if (pendingShellRequests.size < 64) pendingShellRequests.add(id);
     else logFailure(new Error('Too many pending File Explorer selections.'));
-  });
+  }
+  app.on('second-instance', (_event, argv, _directory, data) => secondInstance(argv, data));
+  for (const { argv, data } of pendingInstances) secondInstance(argv, data);
 
   app.whenReady().then(async () => {
     const root = path.join(app.getAppPath(), 'dist', 'renderer');

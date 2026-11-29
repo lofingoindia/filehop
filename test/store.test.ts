@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Devices } from '../src/main/devices';
 import { ShareManager } from '../src/main/shares';
 import { DEFAULT_SETTINGS, DesktopStore, loadData } from '../src/main/store';
+import { testProtection } from './profile-protection';
 
 async function fixture(t: import('node:test').TestContext) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'filehop-store-'));
@@ -16,11 +17,12 @@ async function fixture(t: import('node:test').TestContext) {
   const sqlite = path.join(dir, 'filehop.sqlite');
   const legacy = path.join(dir, 'filehop-devices');
   const share = { id: 'a'.repeat(12), token: 'b'.repeat(32), path: path.join(dir, 'report.txt') };
-  return { dir, file, sqlite, legacy, share, open: () => new DesktopStore(sqlite, file) };
+  const protection = testProtection();
+  return { dir, file, sqlite, legacy, share, protection, open: () => new DesktopStore(sqlite, file, protection) };
 }
 
 test('a legacy fallback keeps evidence, rotates links and requires local reactivation', async (t) => {
-  const { dir, file, share, open } = await fixture(t);
+  const { dir, file, share, open, protection } = await fixture(t);
   const snapshot = JSON.stringify({ settings: { port: 9001 }, shares: [share] });
   await fs.writeFile(file, '{');
   await fs.writeFile(file + '.bak', snapshot);
@@ -36,11 +38,13 @@ test('a legacy fallback keeps evidence, rotates links and requires local reactiv
   assert.deepEqual(second.load(), restored);
   second.close();
   const evidence = (await fs.readdir(dir)).find((name) => name.startsWith('filehop.json.bak.pre-sqlite-'))!;
-  assert.equal(await fs.readFile(path.join(dir, evidence), 'utf8'), snapshot);
+  const archive = await fs.readFile(path.join(dir, evidence));
+  assert.equal(archive.includes(Buffer.from(share.token)), false);
+  assert.equal(protection.decrypt(archive), snapshot);
 });
 
 test('migrates current settings, stable share and version history once', async (t) => {
-  const { file, share, open } = await fixture(t);
+  const { file, share, open, sqlite } = await fixture(t);
   const hash = 'a1'.repeat(32);
   const settings = { ...DEFAULT_SETTINGS, port: 9001, interfaceName: 'Ethernet', autoStart: false };
   const history = [{ version: 2, hash, size: 9, time: 10 }, { version: 1, hash, size: 8, time: 1 }];
@@ -52,6 +56,7 @@ test('migrates current settings, stable share and version history once', async (
   assert.equal(loaded.shares[0].id, share.id);
   assert.equal(loaded.shares[0].token, share.token);
   assert.deepEqual(loaded.shares[0].history, history);
+  assert.equal((await fs.readFile(sqlite + '-wal')).includes(Buffer.from(share.token)), false);
   db.removeShare(share.id);
   db.saveSettings({ ...settings, sharingPaused: true });
   db.close();
@@ -59,6 +64,8 @@ test('migrates current settings, stable share and version history once', async (
   const restarted = open();
   assert.deepEqual(restarted.load(), { settings: { ...settings, sharingPaused: true }, shares: [] });
   restarted.close();
+  await fs.unlink(sqlite);
+  assert.throws(open, /database is missing/i);
 });
 
 test('legacy identity survives migration and revoked devices stay revoked', async (t) => {

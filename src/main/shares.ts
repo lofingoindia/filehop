@@ -195,7 +195,10 @@ export class ShareManager extends EventEmitter {
     if (!share || share.recovered) throw new Error('Resume the recovered file before choosing access.');
     const recipients = audience === 'specific' ? [...new Set(selected)].sort() : [];
     if (share.audience === audience && share.recipients.length === recipients.length &&
-      share.recipients.every((id, i) => recipients[i] === id)) return;
+      share.recipients.every((id, i) => recipients[i] === id)) {
+      this.opts.persist?.(share, 'audience');
+      return;
+    }
     const narrower = (share.audience === 'all' && audience !== 'all') ||
       (share.audience === 'specific' && audience !== 'all' && share.recipients.some((id) => !recipients.includes(id)));
     this.apply(share, {

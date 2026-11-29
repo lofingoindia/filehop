@@ -15,6 +15,7 @@ import { isLanAddress } from '../src/main/peer-protocol';
 import { ShareManager } from '../src/main/shares';
 import { FileHopServer } from '../src/server/server';
 import { CompanionServer } from '../src/server/companion';
+import { testProtection } from './profile-protection';
 
 const ip = Object.values(os.networkInterfaces()).flat().find((iface) => iface && isLanAddress(iface.address))?.address;
 const address = ip ?? '127.0.0.1';
@@ -35,7 +36,8 @@ async function fixture(t: TestContext) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'filehop-desktop-downloads-'));
   const output = path.join(dir, 'output');
   await fs.mkdir(output);
-  const open = () => new DesktopStore(path.join(dir, 'data.sqlite'), path.join(dir, 'filehop.json'));
+  const protection = testProtection();
+  const open = () => new DesktopStore(path.join(dir, 'data.sqlite'), path.join(dir, 'filehop.json'), protection);
   const memory = { load: async () => null, save: async () => {} };
   const [host, receiver] = await Promise.all([Devices.open(memory), Devices.open(memory)]);
   const manager = new ShareManager({ sweepMs: 0 });

@@ -116,10 +116,28 @@ export interface PairingStore {
 const APPLICATION_ID = 0x46484f50;
 const DATABASE_VERSION = 4;
 
-function archiveLegacy(files: string[]): void {
+export interface ProfileProtection {
+  encrypt(value: string): Buffer;
+  decrypt(value: Buffer): string;
+}
+
+function archiveLegacy(files: string[], protection?: ProfileProtection): void {
   for (const file of files) {
+    const archive = file + '.pre-sqlite-' + randomUUID();
     try {
-      fsSync.renameSync(file, file + '.pre-sqlite-' + randomUUID());
+      if (!protection) {
+        fsSync.renameSync(file, archive);
+        continue;
+      }
+      const source = read(file);
+      if (source === null) continue;
+      const cipher = protection.encrypt(source);
+      const descriptor = fsSync.openSync(archive, 'wx', 0o600);
+      try {
+        fsSync.writeFileSync(descriptor, cipher);
+        fsSync.fsyncSync(descriptor);
+      } finally { fsSync.closeSync(descriptor); }
+      fsSync.unlinkSync(file);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
@@ -128,8 +146,11 @@ function archiveLegacy(files: string[]): void {
 
 export class DesktopStore {
   private readonly db: DatabaseSync;
+  private readonly tokens = new Map<string, { token: string; cipher: Buffer }>();
 
-  constructor(file: string, legacyFile: string) {
+  constructor(file: string, legacyFile: string, private readonly protection: ProfileProtection) {
+    const marker = file + '.initialized';
+    if (!fsSync.existsSync(file) && fsSync.existsSync(marker)) throw new Error('The FileHop database is missing.');
     this.db = new DatabaseSync(file, { timeout: 1000, enableForeignKeyConstraints: true });
     try {
       const version = this.db.prepare('PRAGMA user_version').get()!.user_version;
@@ -159,7 +180,11 @@ export class DesktopStore {
         ) STRICT;
         PRAGMA user_version=4;
       `));
-      archiveLegacy([legacyFile, legacyFile + '.tmp', legacyFile + '.bak']);
+      archiveLegacy([legacyFile, legacyFile + '.tmp', legacyFile + '.bak'], this.protection);
+      if (!fsSync.existsSync(marker)) {
+        const descriptor = fsSync.openSync(marker, 'wx', 0o600);
+        try { fsSync.fsyncSync(descriptor); } finally { fsSync.closeSync(descriptor); }
+      }
     } catch (err) {
       this.db.close();
       throw err;
@@ -176,7 +201,7 @@ export class DesktopStore {
           sharing_paused INTEGER NOT NULL CHECK (sharing_paused IN (0, 1))
         ) STRICT;
         CREATE TABLE shares (
-          id TEXT PRIMARY KEY, token TEXT NOT NULL, path TEXT NOT NULL,
+          id TEXT PRIMARY KEY, token BLOB NOT NULL, path TEXT NOT NULL,
           version INTEGER NOT NULL CHECK (version >= 1), hash TEXT NOT NULL,
           size INTEGER NOT NULL CHECK (size >= 0), updated_at INTEGER NOT NULL,
           paused INTEGER NOT NULL CHECK (paused IN (0, 1)),
@@ -201,7 +226,7 @@ export class DesktopStore {
         data.settings.interfaceName, Number(data.settings.autoStart), Number(data.settings.sharingPaused));
       const insert = this.db.prepare('INSERT INTO shares VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
       for (const share of data.shares) {
-        insert.run(share.id, share.token, share.path, share.version, share.hash, share.size, share.updatedAt,
+        insert.run(share.id, this.sealToken(share), share.path, share.version, share.hash, share.size, share.updatedAt,
           Number(share.status === 'paused'), Number(share.recovered === true));
         this.writeVersions(share);
       }
@@ -243,8 +268,15 @@ export class DesktopStore {
 
   private toShare(row: Row, history: Row[], recipients: string[]): Share {
     const file = row.path as string;
+    const id = row.id as string;
+    const cipher = Buffer.from(row.token as Uint8Array);
+    const cached = this.tokens.get(id);
+    const decrypted = cached?.cipher.equals(cipher) ? id + ':' + cached.token : this.protection.decrypt(cipher);
+    const token = decrypted.startsWith(id + ':') ? decrypted.slice(id.length + 1) : '';
+    if (!TOKEN.test(token)) throw new Error('An individual link in the database is invalid.');
+    this.tokens.set(id, { token, cipher });
     return {
-      id: row.id as string, token: row.token as string, path: file, name: path.basename(file),
+      id, token, path: file, name: path.basename(file),
       audience: row.audience as Share['audience'], linkEnabled: row.link_enabled === 1, recipients,
       mime: 'application/octet-stream', version: row.version as number, hash: row.hash as string,
       size: row.size as number, updatedAt: row.updated_at as number, history: history.map((v) => ({ version: v.version as number, hash: v.hash as string, size: v.size as number, time: v.time as number })),
@@ -296,7 +328,18 @@ export class DesktopStore {
     });
   }
 
-  removeShare(id: string): void { this.db.prepare('DELETE FROM shares WHERE id = ?').run(id); }
+  removeShare(id: string): void {
+    this.db.prepare('DELETE FROM shares WHERE id = ?').run(id);
+    this.tokens.delete(id);
+  }
+
+  private sealToken(share: Share): Buffer {
+    const cached = this.tokens.get(share.id);
+    if (cached?.token === share.token) return cached.cipher;
+    const cipher = this.protection.encrypt(share.id + ':' + share.token);
+    this.tokens.set(share.id, { token: share.token, cipher });
+    return cipher;
+  }
 
   private writeShare(share: Share): void {
     this.db.prepare(`
@@ -305,7 +348,7 @@ export class DesktopStore {
       ON CONFLICT(id) DO UPDATE SET token=excluded.token, path=excluded.path, version=excluded.version,
         hash=excluded.hash, size=excluded.size, updated_at=excluded.updated_at, paused=excluded.paused,
         recovered=excluded.recovered, audience=excluded.audience, link_enabled=excluded.link_enabled
-    `).run(share.id, share.token, share.path, share.version, share.hash, share.size, share.updatedAt,
+    `).run(share.id, this.sealToken(share), share.path, share.version, share.hash, share.size, share.updatedAt,
       Number(share.status === 'paused'), Number(share.recovered === true), share.audience, Number(share.linkEnabled));
   }
 

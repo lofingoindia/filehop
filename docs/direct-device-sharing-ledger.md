@@ -71,3 +71,9 @@ The targeted suite reproduced a file-handle stall after a successful transfer. I
 - [HTTP range requests and validators](https://www.rfc-editor.org/rfc/rfc9110.html)
 - [Windows filename rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
 - [Node filesystem API](https://nodejs.org/docs/latest-v24.x/api/fs.html)
+
+## Integrated review
+
+The final review identified plaintext browser bearer tokens as credentials to protect. The desktop now seals browser tokens with Electron safeStorage and binds each encrypted token to its share ID. Legacy share snapshots are archived as protected data after migration. A profile marker blocks automatic recreation from legacy files when an initialized database goes missing. Tests inspect the SQLite WAL and legacy archive for raw tokens, verify valid link retention, confirm missing-database handling, and verify revocation remains durable.
+
+The full desktop regression suite passed all 51 tests and the production TypeScript and renderer builds passed. The Windows x64 unpacked Electron bundle built successfully on Linux. The build skipped code signing, resource editing, and the optional sparse Explorer package. Physical Windows behavior and signed installer qualification remain open.
