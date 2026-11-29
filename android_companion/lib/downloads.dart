@@ -116,121 +116,156 @@ class _DownloadsScreenState extends State<DownloadsScreen>
     }
   }
 
+  Tone toneOf(Download item) => switch (item.status) {
+    'completed' => Tone.good,
+    'failed' || 'missing' => Tone.bad,
+    'paused' || 'interrupted' || 'cancelled' => Tone.warn,
+    _ => Tone.busy,
+  };
+
   @override
-  Widget build(BuildContext context) => RefreshIndicator(
-    onRefresh: refresh,
-    child: ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-      children: [
-        Text('Downloads', style: Theme.of(context).textTheme.headlineMedium),
-        const SizedBox(height: 8),
-        const Text('Completed files are saved in Downloads / FileHop.'),
-        const SizedBox(height: 12),
-        if (loading) const LinearProgressIndicator(),
-        if (error != null)
-          ListTile(
-            title: Text(error!),
-            trailing: TextButton(
-              onPressed: refresh,
-              child: const Text('Retry'),
-            ),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = TextStyle(color: theme.colorScheme.onSurfaceVariant);
+    return RefreshIndicator(
+      onRefresh: refresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          const ScreenHeader(
+            'Downloads',
+            subtitle: 'Completed files are saved in Downloads / FileHop.',
           ),
-        if (!loading && items.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 24),
-            child: Text(
-              'Files you download from a computer or file link appear here.',
+          if (loading)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: LinearProgressIndicator(),
             ),
-          ),
-        for (final item in items)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 4, 12),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          item.name,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        Text(item.source),
-                        Text(
-                          '${label(item.status)} · ${fileSize(item.bytes)} / ${fileSize(item.size)} · ${(item.fraction * 100).round()}%',
-                        ),
+          if (error != null) Notice(error!, onRetry: refresh),
+          if (!loading && items.isEmpty)
+            const EmptyState(
+              icon: Icons.download_for_offline_outlined,
+              title: 'No downloads yet',
+              message: 'Files you download from a computer or file link appear here.',
+            ),
+          for (final item in items)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 4, 14),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    IconBadge(
+                      item.completed
+                          ? Icons.check_circle_outline
+                          : Icons.downloading_outlined,
+                      color: toneColor(context, toneOf(item)),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 15,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(item.source, style: muted),
+                          const SizedBox(height: 8),
+                          StatusPill(label(item.status), toneOf(item)),
+                          const SizedBox(height: 8),
+                          Text(
+                            '${fileSize(item.bytes)} / ${fileSize(item.size)} · ${(item.fraction * 100).round()}%',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                          if (item.active)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: LinearProgressIndicator(
+                                value: item.status == 'queued'
+                                    ? null
+                                    : item.fraction,
+                              ),
+                            ),
+                          if (item.speed > 0)
+                            Text(
+                              '${fileSize(item.speed)}/s',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          Text(
+                            'Started ${dateTime(item.startedAt)}',
+                            style: theme.textTheme.bodySmall?.merge(muted),
+                          ),
+                          if (item.completedAt case final completed?)
+                            Text(
+                              'Finished ${dateTime(completed)} · Downloads / FileHop',
+                              style: theme.textTheme.bodySmall?.merge(muted),
+                            ),
+                          if (item.error != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Text(
+                                item.error!,
+                                style: TextStyle(
+                                  color: theme.colorScheme.error,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    PopupMenuButton<String>(
+                      tooltip: 'Actions for ${item.name}',
+                      enabled: !busy.contains(item.id),
+                      onSelected: (choice) => unawaited(action(item, choice)),
+                      itemBuilder: (_) => [
                         if (item.active)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: LinearProgressIndicator(
-                              value: item.status == 'queued'
-                                  ? null
-                                  : item.fraction,
+                          const PopupMenuItem(
+                            value: 'pause',
+                            child: Text('Pause'),
+                          ),
+                        if (item.resumable)
+                          PopupMenuItem(
+                            value: 'resume',
+                            child: Text(
+                              item.status == 'failed' ? 'Retry' : 'Resume',
                             ),
                           ),
-                        if (item.speed > 0) Text('${fileSize(item.speed)}/s'),
-                        Text('Started ${dateTime(item.startedAt)}'),
-                        if (item.completedAt case final completed?)
-                          Text(
-                            'Finished ${dateTime(completed)} · Downloads / FileHop',
+                        if (item.active || item.resumable)
+                          const PopupMenuItem(
+                            value: 'cancel',
+                            child: Text('Cancel transfer'),
                           ),
-                        if (item.error != null)
-                          Text(
-                            item.error!,
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.error,
-                            ),
+                        if (item.completed) ...const [
+                          PopupMenuItem(value: 'open', child: Text('Open')),
+                          PopupMenuItem(value: 'share', child: Text('Share')),
+                          PopupMenuItem(
+                            value: 'export',
+                            child: Text('Export to…'),
+                          ),
+                        ],
+                        if (!item.active)
+                          const PopupMenuItem(
+                            value: 'delete',
+                            child: Text('Delete'),
                           ),
                       ],
                     ),
-                  ),
-                  PopupMenuButton<String>(
-                    tooltip: 'Actions for ${item.name}',
-                    enabled: !busy.contains(item.id),
-                    onSelected: (choice) => unawaited(action(item, choice)),
-                    itemBuilder: (_) => [
-                      if (item.active)
-                        const PopupMenuItem(
-                          value: 'pause',
-                          child: Text('Pause'),
-                        ),
-                      if (item.resumable)
-                        PopupMenuItem(
-                          value: 'resume',
-                          child: Text(
-                            item.status == 'failed' ? 'Retry' : 'Resume',
-                          ),
-                        ),
-                      if (item.active || item.resumable)
-                        const PopupMenuItem(
-                          value: 'cancel',
-                          child: Text('Cancel transfer'),
-                        ),
-                      if (item.completed) ...const [
-                        PopupMenuItem(value: 'open', child: Text('Open')),
-                        PopupMenuItem(value: 'share', child: Text('Share')),
-                        PopupMenuItem(
-                          value: 'export',
-                          child: Text('Export to…'),
-                        ),
-                      ],
-                      if (!item.active)
-                        const PopupMenuItem(
-                          value: 'delete',
-                          child: Text('Delete'),
-                        ),
-                    ],
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 
   String label(String status) => switch (status) {
     'queued' => 'Waiting to start',
