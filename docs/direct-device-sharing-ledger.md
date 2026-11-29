@@ -7,8 +7,8 @@ Baseline is `ecb5bb5` on `main`. Work is isolated on `feat/direct-device-sharing
 | 1 | Move desktop settings, shares, versions and the protected registry to SQLite | Existing JSON recovery and device validation | Passed |
 | 2 | Enforce share and link policy on all desktop serving paths and expose policy controls | Desktop store | Passed |
 | 3 | Add authenticated invitations, direct reciprocal Windows trust and endpoint discovery | Registry and serving policy | Passed |
-| 4 | Move Android native records to SQLite and integrate unified pairing | Pairing protocol | In progress |
-| 5 | Add the Windows remote library and persistent verified downloads | Direct trust and serving policy | Pending |
+| 4 | Move Android native records to SQLite and integrate unified pairing | Pairing protocol | Code complete, Android runtime verification pending |
+| 5 | Add the Windows remote library and persistent verified downloads | Direct trust and serving policy | In progress |
 | 6 | Verify integration, compatibility and packaging, document behavior, and open the PR | All preceding tasks | Pending |
 
 ## Desktop storage
@@ -46,3 +46,18 @@ The RFC Appendix B known-answer test and 46 desktop regression tests passed. Tes
 - [multicast-dns interface and socket options](https://github.com/mafintosh/multicast-dns)
 
 Desktop pairing passed its protocol and renderer checks. Upgraded Android interoperability and Windows platform qualification remain in tasks 4 and 6.
+
+## Native Android SQLite and unified pairing
+
+Android uses SQLiteOpenHelper and parameterized native Android APIs. Room would require a new runtime and compiler integration for the existing Kotlin and Android Gradle Plugin versions. The job and foreground-service layers can open the same native store with the Flutter UI inactive. A service worker performs the first database open.
+
+The upgrade creates tables and imports the legacy registry and downloads in one SQLite transaction. The existing Keystore key decrypts the legacy registry, and each computer is re-encrypted with record-specific associated data. Existing encrypted device identity and download source bytes retain their original associated data. Partial filenames, MediaStore URIs and download IDs are preserved. A durable migration marker prevents reimporting old records if the live database is lost. Unreadable protected registry data aborts migration, and database corruption leaves the original files available for recovery. Preferences are read only for the one-time import.
+
+The handset uses the same P-256 SPAKE2 transcript and scrypt parameters for manual codes, with Bouncy Castle's curve operations. The existing QR works with pinning. New hosts require both local confirmations, while a pinned older host can still complete its original QR exchange after phone confirmation. Discovery continues to use Android NSD.
+
+Flutter 3.47.7 with Dart 3.13.5 reported no analysis issues. Four Flutter protocol and widget tests passed, including the manual verification and confirmation flow. Standalone Kotlin compilation succeeded against Android API 36, Flutter's embedding and the actual library JARs. The Kotlin SPAKE2 code matched the RFC Appendix B vector and the desktop's scrypt-derived scalar. Native Android migration tests and the QR/manual companion integration test are present. Gradle APK and emulator execution were still underway at this milestone. The available host lacks KVM and the forced software emulator had yet to connect to adb.
+
+- [Android SQLiteOpenHelper](https://developer.android.com/reference/android/database/sqlite/SQLiteOpenHelper)
+- [Room overview](https://developer.android.com/training/data-storage/room)
+- [Android Keystore](https://developer.android.com/privacy-and-security/keystore)
+- [Bouncy Castle Java](https://www.bouncycastle.org/download/bouncy-castle-java/)

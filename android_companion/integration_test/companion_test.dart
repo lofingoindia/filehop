@@ -34,6 +34,16 @@ Future<Download> waitForDownload(FileHop api, int id) async {
   throw StateError('Android did not finish the download within 35 seconds.');
 }
 
+Future<Computer> completePairing(FileHop api, NearbyComputer verified) async {
+  final timer = Stopwatch()..start();
+  while (timer.elapsed < const Duration(seconds: 15)) {
+    final computer = await api.finishPairing(verified.id);
+    if (computer != null) return computer;
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+  }
+  throw StateError('Fixture did not approve pairing.');
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -59,13 +69,27 @@ void main() {
           queryParameters: {...uri.queryParameters, 'pin': changedPin},
         );
         await expectLater(
-          api.pair(mismatched.toString()),
+          api.beginPairingQr(mismatched.toString()),
           throwsA(
             isA<PlatformException>().having((e) => e.code, 'code', 'identity'),
           ),
         );
-        final first = await api.pair(firstQr);
-        final second = await api.pair(secondQr);
+        final first = await completePairing(
+          api,
+          await api.beginPairingQr(firstQr),
+        );
+        final secondEndpoint = Uri.parse(secondQr).queryParameters;
+        final secondCode = const String.fromEnvironment(
+          'FILEHOP_TEST_SECOND_CODE',
+        );
+        final second = await completePairing(
+          api,
+          await api.beginPairingCode(
+            secondCode,
+            secondEndpoint['host']!,
+            int.parse(secondEndpoint['port']!),
+          ),
+        );
         expect(first.id, isNot(second.id));
         expect(
           (await api.computers()).map((c) => c.id),

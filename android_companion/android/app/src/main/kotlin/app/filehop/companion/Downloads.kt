@@ -33,9 +33,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 internal class Downloads(private val context: Context) {
-    private val prefs = context.getSharedPreferences("filehop-downloads", Context.MODE_PRIVATE)
+    private val db = FileHopDatabase.get(context)
     private val resolver = context.contentResolver
-    private val vault = Vault(context)
     private val jobs = context.getSystemService(JobScheduler::class.java)
     private val notifications = context.getSystemService(NotificationManager::class.java)
 
@@ -45,7 +44,7 @@ internal class Downloads(private val context: Context) {
         val version = metadata.getLong("version")
         require(size >= 0 && version > 0 && hashFormat.matches(hash)) { "The file version cannot be verified." }
         var id: Int
-        do { id = kotlin.random.Random.nextInt(10_000, Int.MAX_VALUE) } while (prefs.contains(id.toString()))
+        do { id = kotlin.random.Random.nextInt(10_000, Int.MAX_VALUE) } while (db.download(id) != null)
         val filename = metadata.getString("name").replace(Regex("[/\\\\\\p{Cntrl}]"), "_").trim().take(255)
         val mime = metadata.getString("mime").takeIf { type.matches(it) } ?: "application/octet-stream"
         val entry = JSONObject().put("id", id).put("computer", source.optString("computer"))
@@ -53,14 +52,13 @@ internal class Downloads(private val context: Context) {
             .put("size", size).put("sha256", hash).put("version", version)
             .put("transferKey", random(16).hex()).put("sourceName", name.take(255)).put("status", "interrupted").put("bytes", 0)
             .put("startedAt", System.currentTimeMillis())
-        vault.write("download:$id", source)
-        try { write(entry) } catch (err: Exception) { vault.write("download:$id", null); throw err }
+        db.insertDownload(entry, VaultCipher.encode("download:$id", source))
         schedule(entry)
         entry
     }
 
     fun list(): JSONArray = synchronized(lock) {
-        val all = prefs.all.mapNotNull { (key, value) -> parseRecord(key, value) }
+        val all = db.downloads()
         all.forEach { entry ->
             val id = entry.getInt("id")
             val status = entry.getString("status")
@@ -77,7 +75,7 @@ internal class Downloads(private val context: Context) {
                 }
             }
         }
-        JSONArray(all.sortedByDescending { it.getLong("startedAt") })
+        JSONArray(all)
     }
 
     fun action(id: Int, action: String): JSONObject? = synchronized(lock) {
@@ -106,8 +104,7 @@ internal class Downloads(private val context: Context) {
             "delete" -> {
                 require(entry.optString("status") !in activeStates) { "Pause or cancel the transfer first." }
                 deleteContent(entry)
-                check(prefs.edit().remove(id.toString()).commit()) { "Could not remove download history." }
-                vault.write("download:$id", null)
+                db.deleteDownload(id)
                 return@synchronized null
             }
             else -> error("Unknown download action")
@@ -214,7 +211,8 @@ internal class Downloads(private val context: Context) {
     private fun transfer(entry: JSONObject, signal: Signal, progress: (JSONObject) -> Unit) {
         val id = entry.getInt("id")
         val lease = entry.getString("lease")
-        val source = vault.read("download:$id") ?: throw FileHopError("missing", "The download source is no longer available.")
+        val encrypted = db.downloadSource(id) ?: throw FileHopError("missing", "The download source is no longer available.")
+        val source = VaultCipher.decode("download:$id", encrypted)
         val version = entry.getLong("version")
         val hash = entry.getString("sha256")
         val length = entry.getLong("size")
@@ -390,34 +388,14 @@ internal class Downloads(private val context: Context) {
         else foregroundStarting.containsKey(id)
 
     private fun part(id: Int) = File(context.noBackupFilesDir, "downloads/$id.part")
-    private fun read(id: Int): JSONObject? {
-        val key = id.toString()
-        return parseRecord(key, runCatching { prefs.getString(key, null) }.getOrNull())
-    }
+    private fun read(id: Int) = db.download(id)
 
-    private fun parseRecord(key: String, stored: Any?): JSONObject? {
-        val entry = (stored as? String)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
-        val id = key.toIntOrNull() ?: return null
-        if (id <= 0 || entry.opt("id") != id || entry.optString("status") !in historyStates ||
-            entry.opt("name") !is String || entry.opt("sourceName") !is String ||
-            !entry.hasInteger("size") || entry.optLong("size") < 0 ||
-            !entry.hasInteger("bytes") || entry.optLong("bytes") < 0 ||
-            !entry.hasInteger("startedAt") ||
-            (!entry.isNull("speed") && !entry.hasInteger("speed")) ||
-            (!entry.isNull("error") && entry.opt("error") !is String)) return null
-        return entry
-    }
-
-    private fun JSONObject.hasInteger(key: String): Boolean = when (opt(key)) {
-        is Int, is Long -> true
-        else -> false
-    }
     private fun owned(id: Int, lease: String) = read(id)?.takeIf {
         it.optString("lease") == lease && it.optString("status") in activeStates
     }
 
     private fun write(entry: JSONObject) {
-        check(prefs.edit().putString(entry.getInt("id").toString(), entry.toString()).commit()) { "Could not save download state." }
+        db.saveDownload(entry)
     }
 
     private fun storageFull(err: Throwable?): Boolean =
@@ -440,6 +418,24 @@ internal class Downloads(private val context: Context) {
     }
 
     companion object {
+        fun parseRecord(key: String, stored: Any?): JSONObject? {
+            val entry = (stored as? String)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+            val id = key.toIntOrNull() ?: return null
+            if (id <= 0 || entry.opt("id") != id || entry.optString("status") !in historyStates ||
+                entry.opt("name") !is String || entry.opt("sourceName") !is String ||
+                !entry.hasInteger("size") || entry.optLong("size") < 0 ||
+                !entry.hasInteger("bytes") || entry.optLong("bytes") < 0 ||
+                !entry.hasInteger("startedAt") ||
+                (!entry.isNull("speed") && !entry.hasInteger("speed")) ||
+                (!entry.isNull("error") && entry.opt("error") !is String)) return null
+            return entry
+        }
+
+        private fun JSONObject.hasInteger(key: String): Boolean = when (opt(key)) {
+            is Int, is Long -> true
+            else -> false
+        }
+
         private val lock = Any()
         private val running = ConcurrentHashMap<Int, Signal>()
         private val workers = Executors.newFixedThreadPool(3)
@@ -455,6 +451,9 @@ internal class Downloads(private val context: Context) {
 
 private fun File.output(append: Boolean) = java.io.FileOutputStream(this, append)
 
+// Keep the first native database open (including migration) off Android's service main thread.
+private val serviceWork = Executors.newSingleThreadExecutor()
+
 class FileHopJob : JobService() {
     private val handler = Handler(Looper.getMainLooper())
     private val current = HashMap<Int, JobParameters>()
@@ -462,24 +461,33 @@ class FileHopJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         val lease = params.extras.getString("lease") ?: return false
         val id = params.jobId
-        val downloads = Downloads(this)
-        if (!downloads.begin(id, lease, { entry ->
-            handler.post {
-                if (Build.VERSION.SDK_INT >= 34 && current[id] === params) {
-                    setNotification(params, id, downloads.notification(entry), JOB_END_NOTIFICATION_POLICY_REMOVE)
-                }
-            }
-        }, { retry ->
-            handler.post { if (current.remove(id, params)) jobFinished(params, retry) }
-        })) return false
+        val downloads = Downloads(applicationContext)
         current[id] = params
         if (Build.VERSION.SDK_INT >= 34) setNotification(params, id, downloads.notification(), JOB_END_NOTIFICATION_POLICY_REMOVE)
+        fun finish(retry: Boolean) {
+            handler.post { if (current.remove(id, params)) jobFinished(params, retry) }
+        }
+        serviceWork.execute {
+            try {
+                val started = downloads.begin(id, lease, { entry ->
+                    handler.post {
+                        if (Build.VERSION.SDK_INT >= 34 && current[id] === params) {
+                            setNotification(params, id, downloads.notification(entry), JOB_END_NOTIFICATION_POLICY_REMOVE)
+                        }
+                    }
+                }, ::finish)
+                if (!started) finish(false)
+            } catch (_: Exception) { finish(false) }
+        }
         return true
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
-        if (current.remove(params.jobId, params)) {
-            params.extras.getString("lease")?.let { Downloads(this).interrupted(params.jobId, it) }
+        val id = params.jobId
+        val lease = params.extras.getString("lease")
+        if (current.remove(id, params) && lease != null) {
+            val downloads = Downloads(applicationContext)
+            serviceWork.execute { runCatching { downloads.interrupted(id, lease) } }
         }
         return false
     }
@@ -496,12 +504,12 @@ class FileHopTransferService : Service() {
         val lease = intent?.getStringExtra("lease")
         if (id < 0 || lease == null) { stopSelf(startId); return START_NOT_STICKY }
         if (active[id] == lease) return START_NOT_STICKY
-        val downloads = Downloads(this)
+        val downloads = Downloads(applicationContext)
         val manager = getSystemService(NotificationManager::class.java)
         startForeground(summary, downloads.notification())
-        val started = downloads.begin(id, lease, { entry ->
-            handler.post { if (active[id] == lease) manager.notify(id, downloads.notification(entry)) }
-        }, {
+        active[id] = lease
+        manager.notify(id, downloads.notification())
+        fun finish() {
             handler.post {
                 if (active.remove(id, lease)) manager.cancel(id)
                 if (active.isEmpty()) {
@@ -509,23 +517,26 @@ class FileHopTransferService : Service() {
                     stopSelf()
                 }
             }
-        })
-        if (started) {
-            active[id] = lease
-            manager.notify(id, downloads.notification())
-        } else if (active.isEmpty()) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf(startId)
+        }
+        serviceWork.execute {
+            try {
+                val started = downloads.begin(id, lease, { entry ->
+                    handler.post { if (active[id] == lease) manager.notify(id, downloads.notification(entry)) }
+                }, { finish() })
+                if (!started) finish()
+            } catch (_: Exception) { finish() }
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         val manager = getSystemService(NotificationManager::class.java)
+        val downloads = Downloads(applicationContext)
         for ((id, lease) in active) {
-            Downloads(this).interrupted(id, lease)
+            serviceWork.execute { runCatching { downloads.interrupted(id, lease) } }
             manager.cancel(id)
         }
+        active.clear()
         super.onDestroy()
     }
 

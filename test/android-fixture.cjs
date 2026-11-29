@@ -82,9 +82,11 @@ async function main() {
     } catch (error) { console.error(error); res.writeHead(500).end(); }
   });
   await new Promise((resolve) => administrator.listen(0, '127.0.0.1', resolve));
+  const secondInvite = second.devices.invite(emulatorHost, second.port);
   await fs.writeFile(configPath, JSON.stringify({
     FILEHOP_TEST_FIRST: first.devices.invite(emulatorHost, first.port).url,
-    FILEHOP_TEST_SECOND: second.devices.invite(emulatorHost, second.port).url,
+    FILEHOP_TEST_SECOND: secondInvite.url,
+    FILEHOP_TEST_SECOND_CODE: secondInvite.code,
     FILEHOP_TEST_LINK: `http://${emulatorHost}:${first.legacyPort}/s/${first.share.id}/${first.share.token}`,
     FILEHOP_TEST_FIXTURE: `http://${emulatorHost}:${administrator.address().port}`,
   }));

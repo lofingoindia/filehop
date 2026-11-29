@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'downloads.dart';
+import 'pairing.dart';
 import 'protocol.dart';
 import 'widgets.dart';
 
@@ -73,7 +74,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         computers = list
             .map(
               (computer) => computer.withStatus(
-                computer.lastSeen > 0 ? 'reconnecting' : 'connecting',
+                computer.status == 'pairing'
+                    ? 'pairing'
+                    : computer.lastSeen > 0
+                    ? 'reconnecting'
+                    : 'connecting',
               ),
             )
             .toList();
@@ -87,6 +92,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ) {
         await Future.wait(
           list.skip(offset).take(3).map((computer) async {
+            if (computer.status == 'pairing') return;
             Computer updated;
             try {
               updated = await widget.api.session(computer);
@@ -134,26 +140,59 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       );
       return;
     }
-    setState(() => error = null);
-    final progress = ScaffoldMessenger.of(context);
-    progress.showSnackBar(
-      const SnackBar(content: Text('Pairing with computer…')),
-    );
     try {
-      final paired = await widget.api.pair(raw);
-      if (!mounted) return;
-      progress.hideCurrentSnackBar();
-      progress.showSnackBar(
-        SnackBar(content: Text('Paired with ${paired.name}')),
-      );
-      setState(() => tab = 0);
-      await refresh();
+      final verified = await widget.api.beginPairingQr(raw);
+      if (mounted) await approvePairing(verified);
     } catch (err) {
-      if (!mounted) return;
-      progress.hideCurrentSnackBar();
-      progress.showSnackBar(SnackBar(content: Text(failure(err))));
-      await refresh();
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(failure(err))));
+      }
     }
+  }
+
+  Future<void> enterPairingCode() async {
+    final verified = await Navigator.of(context).push<NearbyComputer>(
+      MaterialPageRoute(builder: (_) => PairCodeScreen(api: widget.api)),
+    );
+    if (verified != null && mounted) await approvePairing(verified);
+  }
+
+  Future<void> approvePairing(NearbyComputer verified) async {
+    final confirmed = await confirm(
+      context,
+      'Pair with ${verified.name}?',
+      'Verified computer at ${verified.endpoint} · ${verified.id.substring(verified.id.length - 8)}',
+      action: 'Confirm pairing',
+    );
+    if (!mounted) return;
+    if (!confirmed) {
+      try {
+        await widget.api.cancelPairing(verified.id);
+      } catch (err) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(failure(err))));
+        }
+      }
+      return;
+    }
+    await completePairing(verified.id, verified.name);
+  }
+
+  Future<void> completePairing(String id, String name) async {
+    final paired = await showDialog<Computer>(
+      barrierDismissible: false,
+      context: context,
+      builder: (_) => PairingProgress(api: widget.api, id: id, name: name),
+    );
+    if (!mounted) return;
+    if (paired != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Paired with ${paired.name}')));
+      setState(() => tab = 0);
+    }
+    await refresh();
   }
 
   Future<void> open(Computer computer) async {
@@ -169,12 +208,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!await confirm(
       context,
       'Remove ${computer.name}?',
-      'This forgets the pairing on your phone. To revoke the credential on the computer, use Connected devices in FileHop.',
+      computer.status == 'pairing'
+          ? 'Cancel the pending pairing request.'
+          : 'To revoke access on the computer, open Paired devices in FileHop.',
     )) {
       return;
     }
     try {
-      await widget.api.remove(computer.id);
+      if (computer.status == 'pairing') {
+        await widget.api.cancelPairing(computer.id);
+      } else {
+        await widget.api.remove(computer.id);
+      }
       if (mounted) await refresh();
     } catch (err) {
       if (mounted) setState(() => error = failure(err));
@@ -186,6 +231,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     appBar: AppBar(
       title: const Text('FileHop'),
       actions: [
+        if (tab == 0)
+          IconButton(
+            tooltip: 'Enter pairing code',
+            onPressed: enterPairingCode,
+            icon: const Icon(Icons.pin_outlined),
+          ),
         if (tab == 0)
           IconButton(
             tooltip: 'Refresh computers',
@@ -228,7 +279,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 24),
                 child: Text(
-                  'Open Connected devices on your computer and scan its pairing code. You can also scan an individual file code here.',
+                  'Choose Pair device on your computer, then scan its QR or enter its seven-character code. You can also scan individual file links.',
                 ),
               ),
             for (final computer in computers)
@@ -239,7 +290,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   subtitle: Text(
                     '${statusLabel(computer.status)}${computer.lastSeen > 0 ? ' · Seen ${dateTime(DateTime.fromMillisecondsSinceEpoch(computer.lastSeen))}' : ''}',
                   ),
-                  onTap: () => open(computer),
+                  onTap: () => computer.status == 'pairing'
+                      ? completePairing(computer.id, computer.name)
+                      : open(computer),
                   trailing: IconButton(
                     icon: const Icon(Icons.link_off),
                     tooltip: 'Remove computer',
@@ -834,6 +887,7 @@ String statusLabel(String raw) => switch (raw) {
   'online' => 'Reachable',
   'offline' => 'Offline',
   'connecting' => 'Connecting',
+  'pairing' => 'Awaiting pairing approval',
   'reconnecting' => 'Reconnecting',
   'revoked' => 'Access revoked',
   'available' => 'Available',

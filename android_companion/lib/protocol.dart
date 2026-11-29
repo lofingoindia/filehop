@@ -133,6 +133,19 @@ class Computer {
   final int port, lastSeen;
 }
 
+class NearbyComputer {
+  NearbyComputer.fromJson(Map<String, dynamic> json)
+    : id = json['id'] as String,
+      name = json['name'] as String,
+      address = json['address'] as String,
+      port = json['port'] as int;
+
+  final String id, name, address;
+  final int port;
+
+  String get endpoint => '$address:$port';
+}
+
 class FileHop {
   const FileHop();
 
@@ -146,9 +159,39 @@ class FileHop {
       .map(Computer.fromJson)
       .toList();
 
-  Future<Computer> pair(String qr) async => Computer.fromJson(
-    await _json('pair', {'qr': qr}) as Map<String, dynamic>,
+  Future<List<NearbyComputer>> nearbyComputers() async =>
+      (await _json('nearbyComputers') as List)
+          .cast<Map<String, dynamic>>()
+          .map(NearbyComputer.fromJson)
+          .toList();
+
+  Future<NearbyComputer> beginPairingQr(String qr) async =>
+      NearbyComputer.fromJson(
+        await _json('beginPairingQr', {'qr': qr}) as Map<String, dynamic>,
+      );
+
+  Future<NearbyComputer> beginPairingCode(
+    String code,
+    String address,
+    int port, {
+    String? id,
+  }) async => NearbyComputer.fromJson(
+    await _json('beginPairingCode', {
+      'code': code,
+      'address': address,
+      'port': port,
+      'id': ?id,
+    }) as Map<String, dynamic>,
   );
+
+  Future<Computer?> finishPairing(String id) async {
+    final json =
+        await _json('finishPairing', {'id': id}) as Map<String, dynamic>;
+    return json['state'] == 'waiting' ? null : Computer.fromJson(json);
+  }
+
+  Future<void> cancelPairing(String id) =>
+      channel.invokeMethod('cancelPairing', {'id': id});
 
   Future<void> remove(String id) => channel.invokeMethod('remove', {'id': id});
 
