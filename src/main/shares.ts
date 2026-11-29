@@ -26,16 +26,6 @@ function newToken(): string {
   return crypto.randomBytes(24).toString('base64url'); // 192 bits
 }
 
-export function hashFile(file: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(file, { highWaterMark: 1 << 20 });
-    stream.on('data', (chunk) => hash.update(chunk));
-    stream.on('error', reject);
-    stream.on('end', () => resolve(hash.digest('hex')));
-  });
-}
-
 async function statFile(file: string): Promise<fs.Stats | null> {
   try {
     const st = await fsp.stat(file);
@@ -45,7 +35,32 @@ async function statFile(file: string): Promise<fs.Stats | null> {
   }
 }
 
-const sameStat = (a: fs.Stats, b: fs.Stats) => a.size === b.size && a.mtimeMs === b.mtimeMs;
+export const sameStat = (a: fs.Stats, b: fs.Stats) =>
+  a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.dev === b.dev && a.ino === b.ino;
+
+function snapshot(st: fs.Stats) {
+  return { statSize: st.size, statMtimeMs: st.mtimeMs, statCtimeMs: st.ctimeMs, statDev: st.dev, statIno: st.ino };
+}
+
+export function matchesSnapshot(share: Share, st: fs.Stats): boolean {
+  return st.isFile() && share.statSize === st.size && share.statMtimeMs === st.mtimeMs &&
+    share.statCtimeMs === st.ctimeMs && share.statDev === st.dev && share.statIno === st.ino;
+}
+
+async function stableHash(file: string, before: fs.Stats) {
+  const handle = await fsp.open(file, 'r');
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile() || !sameStat(before, opened)) return null;
+    const hash = crypto.createHash('sha256');
+    for await (const chunk of handle.createReadStream({ autoClose: false, highWaterMark: 1 << 20 })) hash.update(chunk);
+    const after = await statFile(file);
+    if (!after || !sameStat(opened, after) || !sameStat(opened, await handle.stat())) return null;
+    return { hash: hash.digest('hex'), after };
+  } finally {
+    await handle.close();
+  }
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const key = (p: string) => (CASE_INSENSITIVE ? p.toLowerCase() : p);
 
@@ -61,6 +76,7 @@ interface CheckState {
  */
 export class ShareManager extends EventEmitter {
   private shares = new Map<string, Share>();
+  private imports = new Map<string, Promise<Share>>();
   private checks = new Map<string, CheckState>();
   private watchers = new Map<string, fs.FSWatcher>();
   private sweepTimer: NodeJS.Timeout | null = null;
@@ -79,6 +95,7 @@ export class ShareManager extends EventEmitter {
   /** Restores persisted shares and re-hashes each one, so edits made while closed become new versions. */
   load(shares: Share[]): void {
     for (const s of shares) {
+      s.mime = mimeFor(s.path);
       this.shares.set(s.id, s);
       this.watchDir(path.dirname(s.path));
       this.schedule(s.id, 0);
@@ -95,13 +112,29 @@ export class ShareManager extends EventEmitter {
 
   /** Adds a file, or returns the existing share for that path. */
   async add(filePath: string): Promise<Share> {
-    const abs = path.resolve(filePath);
-    const existing = this.list().find((s) => key(s.path) === key(abs));
+    const requested = path.resolve(filePath);
+    // Preserve an existing link even if its source is temporarily missing.
+    const samePath = this.list().find((s) => key(s.path) === key(requested));
+    if (samePath) return samePath;
+    const abs = await fsp.realpath(requested);
+    if (this.closed) throw new Error('FileHop is closing');
+    const identity = key(abs);
+    const existing = this.list().find((s) => key(s.path) === identity);
     if (existing) return existing;
+    const pending = this.imports.get(identity);
+    if (pending) return pending;
+    const registration = this.register(abs).finally(() => this.imports.delete(identity));
+    this.imports.set(identity, registration);
+    return registration;
+  }
+
+  private async register(abs: string): Promise<Share> {
     const st = await statFile(abs);
     if (!st) throw new Error('Not a readable file');
-    const hash = await hashFile(abs);
-    const after = (await statFile(abs)) ?? st;
+    const hashed = await stableHash(abs, st);
+    if (this.closed) throw new Error('FileHop is closing');
+    if (!hashed) throw new Error('File changed while being added. Try again after saving.');
+    const { hash, after } = hashed;
     const now = Date.now();
     const share: Share = {
       id: newId(),
@@ -115,13 +148,10 @@ export class ShareManager extends EventEmitter {
       updatedAt: now,
       status: 'available',
       history: [{ version: 1, hash, size: after.size, time: now }],
-      statSize: after.size,
-      statMtimeMs: after.mtimeMs,
+      ...snapshot(after),
     };
     this.shares.set(share.id, share);
     this.watchDir(path.dirname(abs));
-    // The file may have changed between the two stats; a normal check settles it.
-    if (!sameStat(st, after)) this.schedule(share.id);
     this.changed(share, 'added');
     return share;
   }
@@ -207,10 +237,14 @@ export class ShareManager extends EventEmitter {
   private async check(share: Share): Promise<void> {
     // Wait until size and mtime hold still across two looks, so a file mid-write is never hashed.
     let prev = await statFile(share.path);
-    while (prev) {
+    if (prev) {
       await sleep(this.stableIntervalMs);
       const cur = await statFile(share.path);
-      if (cur && sameStat(prev, cur)) break;
+      if (cur && !sameStat(prev, cur)) {
+        const check = this.checks.get(share.id);
+        if (check) check.again = true;
+        return;
+      }
       prev = cur;
     }
     if (this.shares.get(share.id) !== share) return;
@@ -221,17 +255,16 @@ export class ShareManager extends EventEmitter {
       }
       return;
     }
-    const hash = await hashFile(share.path);
-    const after = await statFile(share.path);
+    const hashed = await stableHash(share.path, prev);
     if (this.shares.get(share.id) !== share) return;
-    if (!after || !sameStat(prev, after)) {
+    if (!hashed) {
       this.checks.get(share.id)!.again = true; // changed while hashing
       return;
     }
+    const { hash, after } = hashed;
     const wasMissing = share.status === 'missing';
-    const statChanged = share.statSize !== after.size || share.statMtimeMs !== after.mtimeMs;
-    share.statSize = after.size;
-    share.statMtimeMs = after.mtimeMs;
+    const statChanged = !matchesSnapshot(share, after);
+    Object.assign(share, snapshot(after));
     if (wasMissing) share.status = 'available';
     if (hash !== share.hash) {
       const now = Date.now();
@@ -286,8 +319,7 @@ export class ShareManager extends EventEmitter {
       const c = this.checks.get(s.id);
       if (c?.timer || c?.running) continue;
       const st = await statFile(s.path);
-      const present = s.status !== 'missing';
-      if (!st ? present : !present || st.size !== s.statSize || st.mtimeMs !== s.statMtimeMs) this.schedule(s.id, 0);
+      if (!st ? s.status === 'available' : s.status === 'missing' || !matchesSnapshot(s, st)) this.schedule(s.id, 0);
     }
   }
 }

@@ -1,91 +1,84 @@
 # FileHop
 
-Share a file from your computer to your phone over the same Wi-Fi. Pick a file, scan the QR code, and the file opens in
-the phone's normal browser, ready to view or download. Nothing to install on the phone, no internet or server needed.
+FileHop shares explicitly selected files from a Windows computer to phones on the same local network. Keep a phone paired to browse the computer’s shared library, or share a single file with a QR code that opens in a browser. The desktop publishes new versions under the same file link when you save.
 
-When you save the file again, FileHop publishes a new version under the **same link and QR code**. The phone shows
-"New version available" and updates with one tap.
+## Pair an Android phone
 
-## Use it from a phone
+1. Connect the computer and phone to the same Wi-Fi or Ethernet network. On the desktop, open **Connected devices** and choose **Pair a phone**.
+2. Open FileHop for Android, tap **Scan QR**, and scan the pairing code. FileHop pairs automatically while the code is valid. Each code lasts two minutes and connects one phone.
+3. Open the computer under **Computers**. You can search, filter, and sort its shared files, open file details, check for updates, preview, and download.
 
-1. Start FileHop and drop a file on the window, or click **Add file**. Any file type works, including APKs and EXEs.
-2. Make sure the phone is on the **same Wi-Fi** as the computer.
-3. Scan the QR code with the phone's camera and open the link.
-4. Tap **Download**, or **View** for images, PDFs, text, audio and video.
+One computer can pair with several phones, and a phone can remember several computers. Pairings persist when either app closes or the computer goes offline. The desktop shows when a phone last made an authenticated request. On Android, refresh **Computers** or reopen a library to reconnect.
 
-Controls on the desktop:
+Use **Revoke** in desktop **Connected devices** to end that phone’s protected access. **Remove computer** on Android forgets the local pairing. Removing a pairing or revoking access leaves any previously downloaded copies on the phone.
 
-- **Pause** stops access temporarily. **Regenerate link** makes a new QR code, and the old one stops working at once.
-- **Remove** stops sharing. The file itself is never touched.
-- The menu at the bottom left picks which network adapter to share on. Automatic skips VPN, Docker, WSL and VM adapters.
+## Share an individual file
 
-Links carry a long secret token but travel as plain HTTP. That's fine on your home network. Avoid sharing on public Wi-Fi.
+Add or drop a file into FileHop and scan its file QR with a phone camera or with **Scan QR** in the Android app. The browser can preview supported images, PDFs, text, audio, and video. The Android app previews supported images up to 12 MB, the first page of PDFs up to 12 MB, and the first 64 KB of text. Use a compatible Android app to open downloaded media. Individual file QRs never create a pairing.
 
-## Phone can't open the link?
+Use **Pause** or **Remove** to make a file unavailable. **Regenerate link** replaces its individual QR and invalidates the previous link. Paired devices continue to use the share’s library entry until sharing is paused or the share is removed.
 
-- **Same network:** the phone must be on the same Wi-Fi as the computer, not on mobile data.
-- **Guest Wi-Fi:** many routers isolate guest networks so devices can't reach each other. Use the main network.
-- **Windows Firewall:** the first time FileHop starts sharing, Windows asks whether to allow it. Choose **Allow** for
-  **private networks**. If you dismissed the prompt, open *Windows Security → Firewall & network protection → Allow an
-  app through firewall*, find FileHop (or `electron.exe` when running from source) and tick **Private**. Also make sure
-  your Wi-Fi connection is set to *Private* in Windows network settings, not *Public*.
-- **Wrong adapter:** if the address at the bottom left doesn't look like your home network's (often `192.168.x.x`), pick
-  your Wi-Fi or Ethernet adapter in the menu at the bottom left.
-- **Port in use:** FileHop uses port 8765 and moves to the next free port if that one is taken. The QR code always
-  has the right one.
+## Android downloads
+
+Open **Downloads** to see progress, speed, file size, source, timestamps, and errors. You can pause, resume, retry, or cancel. Completed files go to **Downloads / FileHop** and are visible to Android file managers. Use **Open**, **Share**, **Export to…**, or **Delete** from the download’s menu. Android’s document picker handles optional export.
+
+FileHop resumes a partial download against the original version and strong ETag and verifies SHA-256 before making the file visible in Downloads. If the source changed, open the newest version and start a new download. Partial files and transfer records persist locally. Cancel deletes the partial file. Android may stop background execution on a reboot, a force-stop, or under system resource limits. Reopen **Downloads** and resume an interrupted transfer when both devices are reachable.
+
+FileHop requires Android 10 or newer. Android 14 and newer use user-initiated data transfer jobs, and Android 10–13 use a foreground transfer service. Allow camera access to scan QR codes and notifications to see background progress. The scanner also accepts a FileHop link entered manually. Managed downloads and exports use scoped storage and require no broad file access permission. The app targets SDK 36 and uses Android’s local network compatibility grant on Android 17. The QR scanner bundles the ML Kit barcode engine for offline use.
+
+## Windows tray and Explorer
+
+Closing the FileHop window keeps sharing active in the system tray. Use the tray to reopen FileHop, view sharing status, manage phones, pause or resume all sharing, open Settings, or quit. A packaged FileHop starts in the tray at Windows sign-in by default. Turn this off in **FileHop settings** or manage the startup item in Windows.
+
+**Share with FileHop** is a Windows 11 primary context-menu command for file selections. It uses a registered x64 sparse identity package. Select one or more files in Explorer and invoke the command to add them through the running desktop app or start FileHop on demand. FileHop reuses existing shares for the same file.
+
+### Develop and register the Explorer command
+
+Install the Windows SDK and Visual Studio Build Tools with the Desktop development with C++ workload. For local testing on a machine with Windows Developer Mode available:
+
+```powershell
+npm run build
+npx electron-builder --win --x64 --dir --config.win.signAndEditExecutable=false
+powershell.exe -NoProfile -File windows/shell/Build-Shell.ps1 -OutputDirectory out/windows-shell
+powershell.exe -NoProfile -File windows/shell/Register-Shell.ps1 -FileHopDirectory release/win-unpacked -Manifest out/windows-shell/package/AppxManifest.xml
+```
+
+Open Explorer and right-click an ordinary file. If Explorer cached the old registrations, reopen Explorer or sign out and in to reload the menu. Run the following to remove the development registration and before changing its external application directory.
+
+```powershell
+powershell.exe -NoProfile -File windows/shell/Register-Shell.ps1 -Unregister
+```
+
+The existing NSIS installer can register a supplied, trusted sparse package and unregister it during removal. If your deployment has one, stage `FileHop.Shell.msix` and the matching contents of `package/FileHopShell` in `resources/FileHopShell` before building the installer. Windows must trust the supplied package’s publisher. The local build procedure above produces an unsigned development package. [Microsoft Explorer integration](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/integrate-packaged-app-with-file-explorer) · [Microsoft external package registration](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/grant-identity-to-nonpackaged-apps)
+
+## Networking and security
+
+- FileHop binds private IPv4 on the selected LAN adapter. Automatic mode skips virtual-only adapters. The original browser listener starts at port 8765, with a nearby-port fallback. The companion listener defaults to the next port and advertises its actual address and port over DNS-SD.
+- Android verifies the desktop’s TLS public key from the pairing QR before sending the one-time code or any device credential. Windows protects the desktop key and registry through Electron safeStorage. Android encrypts credentials with Android Keystore. The desktop stores a SHA-256 digest per phone. Protected endpoints expose only registered shares and their public metadata.
+- An individual file link uses plain HTTP with a share-specific secret in its path. Others on the same network can observe an unencrypted connection. Use pairing for file access over encrypted transport.
+- If a computer goes offline, check that the phone and computer are on the same private network and that Windows Firewall permits FileHop on private networks. Guest isolation or multicast filtering can block connections or discovery. If DNS-SD fails after an address change, use **Connect by address** in the Android library with the address shown in desktop **Connected devices**. FileHop still verifies the original paired key.
 
 ## Develop
 
-Requires Node.js 22+ (tested with Node 24) on Windows, macOS or Linux.
+Use Node.js 24+, the project’s locked npm dependencies, and Flutter 3.47.7 or a compatible SDK with Dart 3.13.5. Install an Android SDK compatible with Flutter’s compile SDK and Windows SDK tools for Explorer work.
 
-```sh
-npm install
-npm run dev      # build everything, then launch the app
-npm start        # launch again without rebuilding
-npm test         # unit tests: change detection, tokens, Range handling, the server
+```powershell
+npm ci
+npm test
+npm run build
+npm start
+
+Set-Location android_companion
+flutter pub get
+flutter analyze
+flutter test
+flutter build apk --debug
+flutter run
 ```
 
-There's no hot reload. After editing renderer code, run `npm run build:renderer` and press Ctrl+R in the window.
-Main-process changes need `npm run build:main` and a restart.
+After a renderer edit, rebuild with `npm run build:renderer` and reload the FileHop window. Main-process edits require `npm run build:main` and a restart. During development, the Windows startup registry is managed only by a packaged build.
 
-## Build the Windows installer
-
-```sh
-npm run dist
-```
-
-This writes `release/FileHop Setup <version>.exe`, an NSIS installer that installs per user and lets you choose the
-install folder. The installer is unsigned, so Windows SmartScreen will warn the first time it runs.
-
-## How it works
-
-| Path | What it does |
-| --- | --- |
-| `src/main/index.ts` | Electron lifecycle, window, IPC handlers, network binding and QR codes |
-| `src/main/shares.ts` | Shares, SHA-256 versioning, directory watching |
-| `src/main/store.ts` | Persists shares and settings to `filehop.json` in the userData folder (atomic temp-file + rename) |
-| `src/main/network.ts` | Picks the most likely Wi-Fi/LAN IPv4 adapter |
-| `src/preload/preload.ts` | The small typed `window.filehop` API (the sandboxed preload can only use `electron`) |
-| `src/renderer/` | React desktop UI (built by Vite, served from a custom `app://` scheme under a strict CSP) |
-| `src/server/server.ts` | HTTP server: phone page, metadata, downloads with Range/ETag, Server-Sent Events |
-| `src/server/mobile/` | The phone page: plain HTML, CSS and JS, about 30 KB, no external requests |
-| `src/shared/types.ts` | Types shared across processes |
-
-- **Versions follow content, not timestamps.** FileHop watches each file's *folder*, because editors that save by writing
-  a temp file and renaming it break a watcher attached to the file itself. After about 700 ms of quiet it waits until size
-  and mtime stop changing, hashes the file with a stream, and bumps the version only if the SHA-256 differs. Files are
-  re-hashed at startup, so edits made while FileHop was closed show up as new versions. A cheap stat sweep every
-  10 seconds catches anything the OS watcher misses.
-- **No mixed files.** If a file changes while a phone is downloading it, that transfer is cut off (the browser sees an
-  incomplete download, never a spliced one), and both sides are told a new version is coming.
-- **Requests never name files.** URLs look like `/s/<share id>/<token>`. The id is only a lookup key, the token is
-  compared in constant time, and a wrong or revoked token gets the same "link expired" response as an unknown id.
-
-## Contributing
-
-Issues and pull requests are welcome at [github.com/lofingoindia/filehop](https://github.com/lofingoindia/filehop).
-Please run `npm test` and `npm run build` before opening a pull request, and keep changes within the spirit of the
-project: small, local-network only, no accounts, no servers.
+The Electron main process owns the ShareManager, device registry, and listeners. The React renderer uses the isolated preload API. The browser viewer and Android companion share the same file metadata, version, and streaming implementation. The Flutter UI uses Android platform channels for credential storage, networking, and transfers. The Explorer command forwards a one-time request to the existing ShareManager. See the [implementation and verification ledger](docs/android-companion-implementation.md).
 
 ## License
 

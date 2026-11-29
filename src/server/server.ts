@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Share, Transfer } from '../shared/types';
-import type { ShareEvent, ShareManager } from '../main/shares';
+import { matchesSnapshot, sameStat, type ShareEvent, type ShareManager } from '../main/shares';
 import { previewKind } from '../main/mime';
 
 const PAGE_CSP =
@@ -18,6 +18,7 @@ const FILE_CSP = "default-src 'none'; img-src 'self'; media-src 'self'; style-sr
 const MAX_SSE_CLIENTS = 64;
 const TRANSFER_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const RECENT_TRANSFERS = 30;
+const MAX_TRACKED_TRANSFERS = 192;
 
 interface SseClient {
   res: http.ServerResponse;
@@ -26,10 +27,20 @@ interface SseClient {
   clientId: string;
 }
 
+interface TransferStream {
+  res: http.ServerResponse;
+  start: number;
+  sent: number;
+}
+
 interface ActiveTransfer {
+  key: string;
   t: Transfer;
   clientId: string;
-  res: http.ServerResponse;
+  legacy: boolean;
+  streams: Set<TransferStream>;
+  ranges: ByteRange[];
+  idle: NodeJS.Timeout | null;
   lastEmit: number;
   lastBytes: number;
   lastTime: number;
@@ -62,6 +73,16 @@ export function parseRange(header: string | undefined, size: number): ByteRange 
   }
   if (start >= size || size === 0) return 'unsatisfiable';
   return { start, end };
+}
+
+function mergeRanges(ranges: ByteRange[]): ByteRange[] {
+  const merged: ByteRange[] = [];
+  for (const range of ranges.sort((a, b) => a.start - b.start)) {
+    const previous = merged.at(-1);
+    if (previous && range.start <= previous.end + 1) previous.end = Math.max(previous.end, range.end);
+    else merged.push({ ...range });
+  }
+  return merged;
 }
 
 /** Constant-time token check. Both sides are hashed first so lengths always match. */
@@ -117,11 +138,13 @@ export class FileHopServer extends EventEmitter {
   readonly http: http.Server;
   private sse = new Set<SseClient>();
   private active = new Map<string, ActiveTransfer>();
-  private recent: { t: Transfer; clientId: string }[] = [];
+  private streams = new Map<http.ServerResponse, { id: string; legacy: boolean }>();
+  private recent: ActiveTransfer[] = [];
   private assets: Record<string, { type: string; body: Buffer }>;
   private heartbeat: NodeJS.Timeout;
+  private paused = false;
 
-  constructor(private manager: ShareManager, mobileDir: string) {
+  constructor(private manager: ShareManager, mobileDir: string, private transferGraceMs = 5000) {
     super();
     const read = (f: string) => fs.readFileSync(path.join(mobileDir, f));
     this.assets = {
@@ -129,13 +152,15 @@ export class FileHopServer extends EventEmitter {
       '/_/app.css': { type: 'text/css; charset=utf-8', body: read('app.css') },
       '/_/app.js': { type: 'text/javascript; charset=utf-8', body: read('app.js') },
     };
-    this.http = http.createServer((req, res) => {
+    this.http = http.createServer({ headersTimeout: 5000, requestTimeout: 10_000, maxHeaderSize: 8192 }, (req, res) => {
       this.handle(req, res).catch(() => {
         if (!res.headersSent) this.text(res, 500, 'Something went wrong.');
         else res.destroy();
       });
     });
     this.http.keepAliveTimeout = 5_000;
+    this.http.maxConnections = 128;
+    this.http.setTimeout(30_000, (socket) => socket.destroy());
     manager.on('update', (share: Share, kind: ShareEvent) => this.onShareUpdate(share, kind));
     this.heartbeat = setInterval(() => {
       for (const c of this.sse) c.res.write(': ping\n\n');
@@ -144,7 +169,7 @@ export class FileHopServer extends EventEmitter {
 
   /** Listens on host, trying the next ports if the preferred one is taken. Resolves to the port used. */
   async listen(host: string, port: number, attempts = 20): Promise<number> {
-    for (let p = port; p < port + attempts; p++) {
+    for (let p = port; p < port + attempts && p <= 65535; p++) {
       try {
         await new Promise<void>((resolve, reject) => {
           const onError = (err: Error) => {
@@ -184,6 +209,23 @@ export class FileHopServer extends EventEmitter {
     await this.stop();
   }
 
+  setPaused(paused: boolean): void {
+    if (paused === this.paused) return;
+    this.paused = paused;
+    if (paused) {
+      for (const a of [...this.active.values()]) this.finish(a, 'aborted', true);
+      for (const res of this.streams.keys()) res.destroy();
+    }
+    for (const c of this.sse) {
+      const share = this.manager.get(c.shareId);
+      if (share) this.send(c, 'meta', this.meta(share));
+    }
+  }
+
+  describe(share: Share) {
+    return { ...this.meta(share), id: share.id };
+  }
+
   transfers(): Transfer[] {
     return [...this.active.values(), ...this.recent].map((a) => a.t);
   }
@@ -200,7 +242,7 @@ export class FileHopServer extends EventEmitter {
       return this.text(res, 405, 'Method not allowed.');
     }
     const url = new URL(req.url ?? '/', 'http://x');
-    const asset = this.assets[url.pathname];
+    const asset = Object.hasOwn(this.assets, url.pathname) ? this.assets[url.pathname] : undefined;
     if (asset) {
       res.writeHead(200, { 'Content-Type': asset.type, 'Content-Length': asset.body.length, 'Cache-Control': 'no-cache' });
       return void res.end(req.method === 'HEAD' ? undefined : asset.body);
@@ -217,7 +259,7 @@ export class FileHopServer extends EventEmitter {
     if (!valid) return this.json(res, 404, { error: 'expired' });
     if (action === 'meta') return this.json(res, 200, this.meta(share));
     if (action === 'file') return this.file(req, res, share, url.searchParams);
-    if (action === 'events') return this.events(req, res, share, token, url.searchParams.get('c') ?? '');
+    if (action === 'events' && req.method === 'GET') return this.events(req, res, share, token, url.searchParams.get('c') ?? '');
     return this.json(res, 404, { error: 'expired' });
   }
 
@@ -241,14 +283,15 @@ export class FileHopServer extends EventEmitter {
       preview: previewKind(share.mime),
       version: share.version,
       hash: share.hash.slice(0, 12),
+      sha256: share.hash,
       updatedAt: share.updatedAt,
-      status: share.status,
+      status: this.paused ? 'paused' : share.status,
       now: Date.now(), // lets the phone show "updated 2 min ago" despite clock skew
     };
   }
 
-  private async file(req: http.IncomingMessage, res: http.ServerResponse, share: Share, q: URLSearchParams): Promise<void> {
-    if (share.status === 'paused') return this.text(res, 403, 'Sharing is paused on the computer.');
+  async file(req: http.IncomingMessage, res: http.ServerResponse, share: Share, q: URLSearchParams, authorized = () => true, legacyToken = share.token, deviceId?: string): Promise<void> {
+    if (this.paused || share.status === 'paused') return this.text(res, 403, 'Sharing is paused on the computer.');
     if (share.status === 'missing') return this.text(res, 503, 'The file is not available on the computer right now.', 5);
 
     let handle: fsp.FileHandle;
@@ -261,25 +304,37 @@ export class FileHopServer extends EventEmitter {
     try {
       const st = await handle.stat();
       // Edited since we last hashed it: our ETag would lie. Ask the client to retry once re-hashed.
-      if (st.size !== share.statSize || st.mtimeMs !== share.statMtimeMs) {
+      if (res.destroyed) return;
+      if (!authorized()) return this.text(res, 401, 'Device authorization ended.');
+      if (this.manager.get(share.id) !== share || (legacyToken && legacyToken !== share.token)) {
+        return this.json(res, 404, { error: 'expired' });
+      }
+      if (this.paused || share.status !== 'available') return this.text(res, 503, 'The share changed. Try again.', 2);
+      if (!matchesSnapshot(share, st)) {
         this.manager.schedule(share.id, 0);
         return this.text(res, 503, 'A new version is being prepared. Try again in a moment.', 2);
       }
       const size = st.size;
       const etag = `"${share.hash}"`;
       const version = share.version;
+      const requestedVersion = q.get('v');
+      const ifMatch = req.headers['if-match'];
+      if ((requestedVersion !== null && requestedVersion !== String(version)) ||
+        (ifMatch && ifMatch !== '*' && !ifMatch.split(',').some((tag) => tag.trim() === etag))) {
+        return this.json(res, 412, { error: 'version-changed' });
+      }
       const kind = previewKind(share.mime);
       const headers: http.OutgoingHttpHeaders = {
         'Content-Type': share.mime.startsWith('text/') ? `${share.mime}; charset=utf-8` : share.mime,
         'Content-Disposition': contentDisposition(kind && q.get('dl') !== '1' ? 'inline' : 'attachment', share.name),
         'Accept-Ranges': 'bytes',
         ETag: etag,
-        'Cache-Control': 'no-cache',
+        'Cache-Control': legacyToken ? 'no-cache' : 'no-store',
       };
       if (share.mime !== 'application/pdf') headers['Content-Security-Policy'] = FILE_CSP;
 
       if (req.headers['if-none-match'] === etag && !req.headers.range) {
-        res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache' });
+        res.writeHead(304, { ETag: etag, 'Cache-Control': headers['Cache-Control'] });
         return void res.end();
       }
 
@@ -295,25 +350,26 @@ export class FileHopServer extends EventEmitter {
       headers['Content-Length'] = length;
       if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
       res.writeHead(range ? 206 : 200, headers);
-      if (req.method === 'HEAD' || length === 0) return void res.end();
-
+      if (req.method === 'HEAD') return void res.end();
       const transferId = q.get('x');
-      const clientId = q.get('c') ?? '';
-      const tracked =
-        transferId && TRANSFER_ID.test(transferId) && !this.active.has(transferId)
-          ? this.startTransfer(transferId, clientId, share, version, start, size, req, res)
-          : null;
+      const clientId = deviceId ?? (q.get('c') ?? '').slice(0, 64);
+      const stream: TransferStream = { res, start, sent: 0 };
+      const tracked = transferId && TRANSFER_ID.test(transferId)
+        ? this.startTransfer(transferId, clientId, share, !!legacyToken, stream, req)
+        : null;
+      if (length === 0) {
+        res.end();
+        if (tracked) this.endStream(tracked, stream);
+        return;
+      }
+      this.streams.set(res, { id: share.id, legacy: !!legacyToken });
 
       // Counts bytes for progress, and refuses to complete a body if the file changed while
       // streaming (an in-place rewrite truncates it, which would otherwise look like a short EOF).
-      let sent = 0;
       let changed = false;
       const counted = (n: number) => {
-        sent += n;
-        if (tracked) {
-          tracked.t.bytes = start + sent;
-          this.progress(tracked);
-        }
+        stream.sent += n;
+        if (tracked) this.progress(tracked);
       };
       const fail = (cb: (err: Error) => void) => {
         changed = true;
@@ -321,30 +377,34 @@ export class FileHopServer extends EventEmitter {
       };
       const guard = new Transform({
         transform(chunk: Buffer, _enc, cb) {
-          if (sent + chunk.length < length) {
+          if (stream.sent + chunk.length < length) {
             counted(chunk.length);
             return cb(null, chunk);
           }
           handle.stat().then((now) => {
-            if (now.size !== size || now.mtimeMs !== st.mtimeMs) return fail(cb);
+            if (!sameStat(now, st) || !authorized()) return fail(cb);
             counted(chunk.length);
             cb(null, chunk);
           }, cb);
         },
         flush(cb) {
-          if (sent !== length) return fail(cb);
+          if (stream.sent !== length) return fail(cb);
           cb();
         },
       });
       try {
         await pipeline(handle.createReadStream({ start, end, highWaterMark: 256 * 1024, autoClose: false }), guard, res);
-        if (tracked) this.finish(tracked, 'done');
+        if (tracked) this.endStream(tracked, stream);
       } catch {
         res.destroy();
         if (changed) this.manager.schedule(share.id, 0);
-        if (tracked && tracked.t.status === 'active') this.finish(tracked, changed ? 'aborted' : 'interrupted');
+        if (tracked) {
+          if (changed || !authorized()) this.finish(tracked, 'aborted', true);
+          else this.endStream(tracked, stream);
+        }
       }
     } finally {
+      this.streams.delete(res);
       await handle.close().catch(() => {});
     }
   }
@@ -353,40 +413,55 @@ export class FileHopServer extends EventEmitter {
     id: string,
     clientId: string,
     share: Share,
-    version: number,
-    offset: number,
-    total: number,
+    legacy: boolean,
+    stream: TransferStream,
     req: http.IncomingMessage,
-    res: http.ServerResponse,
-  ): ActiveTransfer {
+  ): ActiveTransfer | null {
+    const key = JSON.stringify([share.id, share.version, legacy, clientId, id]);
     const now = Date.now();
-    const a: ActiveTransfer = {
+    const active = this.active.get(key);
+    if (!active && this.active.size >= MAX_TRACKED_TRANSFERS) return null;
+    const resumed = this.recent.find((a) => a.key === key && a.t.status === 'interrupted');
+    const a: ActiveTransfer = active ?? resumed ?? {
+      key,
       t: {
-        id,
-        shareId: share.id,
-        version,
-        device: deviceLabel(req.headers['user-agent']),
-        bytes: offset,
-        total,
-        speed: 0,
-        startedAt: now,
-        status: 'active',
+        id, shareId: share.id, version: share.version, device: deviceLabel(req.headers['user-agent']),
+        bytes: 0, total: share.size, speed: 0, startedAt: now, status: 'active',
       },
-      clientId,
-      res,
-      lastEmit: 0,
-      lastBytes: offset,
-      lastTime: now,
+      clientId, legacy, streams: new Set(), ranges: [], idle: null,
+      lastEmit: 0, lastBytes: 0, lastTime: now,
     };
-    this.active.set(id, a);
-    this.recent = this.recent.filter((r) => r.t.id !== id); // a browser resuming the same download
+    if (a.idle) clearTimeout(a.idle);
+    a.idle = null;
+    a.t.status = 'active';
+    a.streams.add(stream);
+    this.active.set(key, a);
+    this.recent = this.recent.filter((r) => r.key !== key);
     this.progress(a, true);
     return a;
+  }
+
+  private endStream(a: ActiveTransfer, stream: TransferStream): void {
+    if (a.t.status !== 'active' || !a.streams.delete(stream)) return;
+    if (stream.sent) {
+      a.ranges = mergeRanges([...a.ranges, { start: stream.start, end: stream.start + stream.sent - 1 }]);
+      // Never let arbitrary disjoint requests grow the retained progress without bound.
+      if (a.ranges.length > 256) a.ranges.length = 256;
+    }
+    this.progress(a, true);
+    if (a.streams.size) return;
+    if (a.t.bytes === a.t.total) this.finish(a, 'done');
+    else a.idle = setTimeout(() => this.finish(a, 'interrupted'), this.transferGraceMs);
   }
 
   private progress(a: ActiveTransfer, force = false): void {
     const now = Date.now();
     if (!force && now - a.lastEmit < 250) return;
+    const ranges = [...a.ranges];
+    for (const stream of a.streams) {
+      if (stream.sent) ranges.push({ start: stream.start, end: stream.start + stream.sent - 1 });
+    }
+    a.t.bytes = mergeRanges(ranges).reduce((sum, range) => sum + range.end - range.start + 1, 0);
     const dt = (now - a.lastTime) / 1000;
     if (dt > 0.2) {
       const inst = (a.t.bytes - a.lastBytes) / dt;
@@ -401,16 +476,20 @@ export class FileHopServer extends EventEmitter {
   private finish(a: ActiveTransfer, status: Transfer['status'], destroy = false): void {
     if (a.t.status !== 'active') return;
     a.t.status = status;
-    this.active.delete(a.t.id);
-    this.recent = [{ t: a.t, clientId: a.clientId }, ...this.recent].slice(0, RECENT_TRANSFERS);
-    if (destroy) a.res.destroy();
+    if (a.idle) clearTimeout(a.idle);
+    a.idle = null;
+    this.active.delete(a.key);
+    this.recent = [a, ...this.recent].slice(0, RECENT_TRANSFERS);
+    if (destroy) for (const stream of a.streams) stream.res.destroy();
+    a.streams.clear();
+    a.t.speed = 0;
     this.emitTransfer(a);
   }
 
   private emitTransfer(a: ActiveTransfer): void {
     this.emit('transfers', this.transfers());
     for (const c of this.sse) {
-      if (c.clientId === a.clientId && c.shareId === a.t.shareId) this.send(c, 'transfer', a.t);
+      if (a.legacy && c.clientId === a.clientId && c.shareId === a.t.shareId) this.send(c, 'transfer', a.t);
     }
   }
 
@@ -423,11 +502,11 @@ export class FileHopServer extends EventEmitter {
     });
     const client: SseClient = { res, shareId: share.id, token, clientId };
     this.sse.add(client);
-    req.on('close', () => this.sse.delete(client));
+    res.on('close', () => this.sse.delete(client));
     res.write('retry: 3000\n\n');
     this.send(client, 'meta', this.meta(share));
     // Let a reconnecting page catch up on its latest transfer.
-    const last = [...this.active.values(), ...this.recent].find((a) => a.t.shareId === share.id && a.clientId === clientId);
+    const last = [...this.active.values(), ...this.recent].find((a) => a.legacy && a.t.shareId === share.id && a.clientId === clientId);
     if (last) this.send(client, 'transfer', last.t);
   }
 
@@ -437,7 +516,12 @@ export class FileHopServer extends EventEmitter {
     if (kind !== 'meta' && kind !== 'added') {
       for (const a of [...this.active.values()]) {
         if (a.t.shareId !== share.id) continue;
-        if (revoked || share.status !== 'available' || a.t.version !== share.version) this.finish(a, 'aborted', true);
+        if (kind === 'removed' || (kind === 'token' && a.legacy) || share.status !== 'available' || a.t.version !== share.version) this.finish(a, 'aborted', true);
+      }
+    }
+    if (kind === 'removed' || kind === 'version' || (kind === 'status' && share.status !== 'available') || kind === 'token') {
+      for (const [res, stream] of this.streams) {
+        if (stream.id === share.id && (kind !== 'token' || stream.legacy)) res.destroy();
       }
     }
     for (const c of [...this.sse]) {

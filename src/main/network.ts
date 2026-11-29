@@ -34,5 +34,5 @@ export function listInterfaces(): NetInterface[] {
 
 /** The user's chosen interface if it is still up, otherwise the best candidate. */
 export function pickInterface(list: NetInterface[], preferred: string | null): NetInterface | null {
-  return (preferred && list.find((i) => i.name === preferred)) || list[0] || null;
+  return (preferred && list.find((i) => i.name === preferred)) || list.find((i) => !i.virtual) || null;
 }

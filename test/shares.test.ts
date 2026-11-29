@@ -44,6 +44,28 @@ test('a new share starts at version 1 with the content hash', async () => {
   assert.equal((await manager.add(file)).id, s.id, 'adding the same path twice returns the same share');
 });
 
+test('parallel imports of one canonical path publish exactly one share', async () => {
+  const file = path.join(dir, 'parallel.txt');
+  await fs.writeFile(file, 'one');
+  const results = await Promise.all(Array.from({ length: 16 }, () => manager.add(file)));
+  assert.equal(new Set(results.map((s) => s.id)).size, 1);
+  assert.equal(manager.list().length, 1);
+});
+
+test('a write between the first stat and hash validation never publishes a share', async (t) => {
+  const file = path.join(dir, 'unstable.txt');
+  await fs.writeFile(file, 'one');
+  const stat = fs.stat.bind(fs);
+  let reads = 0;
+  t.mock.method(fs, 'stat', async (target: string) => {
+    if (target === file && ++reads === 2) await fs.writeFile(file, 'a different file');
+    return stat(target);
+  });
+  await assert.rejects(manager.add(file), /changed while being added/);
+  assert.deepEqual(manager.list(), []);
+  assert.equal((await manager.add(file)).hash, sha('a different file'));
+});
+
 test('an in-place edit bumps the version exactly once', async () => {
   const file = path.join(dir, 'a.txt');
   await fs.writeFile(file, 'one');
