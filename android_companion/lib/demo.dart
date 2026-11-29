@@ -371,7 +371,8 @@ class DemoFileHop extends FileHop {
   }
 
   @override
-  Future<bool?> downloadOutput(int id, String action) async => true;
+  Future<bool?> downloadOutput(int id, String action) async =>
+      action == 'export' ? true : null;
 
   @override
   Future<void> systemSettings() async {}

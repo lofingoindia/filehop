@@ -123,10 +123,43 @@ class _DownloadsScreenState extends State<DownloadsScreen>
     _ => Tone.busy,
   };
 
+  /// Short badge text so the badge fits beside the file name.
+  String badge(Download item) => switch (item.status) {
+    'queued' => 'Waiting',
+    'downloading' => '${(item.fraction * 100).round()}%',
+    'verifying' => 'Verifying',
+    'publishing' => 'Saving',
+    'completed' => item.isApk ? 'Install' : 'Done',
+    'paused' => 'Paused',
+    'interrupted' => 'Interrupted',
+    'cancelled' => 'Cancelled',
+    'missing' => 'Missing',
+    _ => 'Failed',
+  };
+
+  IconData iconOf(Download item) {
+    if (item.isApk) return Icons.android;
+    return switch (item.status) {
+      'completed' => Icons.insert_drive_file_outlined,
+      'failed' || 'missing' => Icons.error_outline,
+      'paused' || 'interrupted' || 'cancelled' => Icons.pause_circle_outline,
+      _ => Icons.downloading_outlined,
+    };
+  }
+
+  String subtitle(Download item) {
+    if (item.status == 'downloading') {
+      final speed = item.speed > 0 ? ' · ${fileSize(item.speed)}/s' : '';
+      return '${fileSize(item.bytes)} of ${fileSize(item.size)}$speed';
+    }
+    if (item.status == 'failed' && item.error != null) return item.error!;
+    return '${item.source} · ${fileSize(item.size)}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final muted = TextStyle(color: theme.colorScheme.onSurfaceVariant);
+    final scheme = theme.colorScheme;
     return RefreshIndicator(
       onRefresh: refresh,
       child: ListView(
@@ -143,114 +176,110 @@ class _DownloadsScreenState extends State<DownloadsScreen>
             ),
           for (final item in items)
             Card(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 4, 14),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    IconBadge(
-                      item.completed
-                          ? Icons.check_circle_outline
-                          : Icons.downloading_outlined,
-                      color: toneColor(context, toneOf(item)),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            item.name,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 15,
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                // A finished download opens on tap; an APK goes straight to the installer.
+                onTap: item.completed && !busy.contains(item.id)
+                    ? () => unawaited(action(item, 'open'))
+                    : null,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 2, 12),
+                  child: Row(
+                    children: [
+                      IconBadge(
+                        iconOf(item),
+                        color: toneColor(context, toneOf(item)),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    item.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                StatusPill(badge(item), toneOf(item)),
+                              ],
                             ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(item.source, style: muted),
-                          const SizedBox(height: 8),
-                          StatusPill(label(item.status), toneOf(item)),
-                          const SizedBox(height: 8),
-                          Text(
-                            '${fileSize(item.bytes)} / ${fileSize(item.size)} · ${(item.fraction * 100).round()}%',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                          if (item.active)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              child: LinearProgressIndicator(
-                                value: item.status == 'queued'
-                                    ? null
-                                    : item.fraction,
+                            const SizedBox(height: 3),
+                            Text(
+                              subtitle(item),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: item.status == 'failed'
+                                    ? scheme.error
+                                    : scheme.onSurfaceVariant,
                               ),
                             ),
-                          if (item.speed > 0)
-                            Text(
-                              '${fileSize(item.speed)}/s',
-                              style: theme.textTheme.bodySmall,
-                            ),
-                          Text(
-                            'Started ${dateTime(item.startedAt)}',
-                            style: theme.textTheme.bodySmall?.merge(muted),
-                          ),
-                          if (item.completedAt case final completed?)
-                            Text(
-                              'Finished ${dateTime(completed)} · Downloads / FileHop',
-                              style: theme.textTheme.bodySmall?.merge(muted),
-                            ),
-                          if (item.error != null)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 6),
-                              child: Text(
-                                item.error!,
-                                style: TextStyle(
-                                  color: theme.colorScheme.error,
+                            if (item.active)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: LinearProgressIndicator(
+                                  value: item.status == 'queued'
+                                      ? null
+                                      : item.fraction,
                                 ),
                               ),
+                          ],
+                        ),
+                      ),
+                      PopupMenuButton<String>(
+                        tooltip: 'Actions for ${item.name}',
+                        enabled: !busy.contains(item.id),
+                        onSelected: (choice) => unawaited(action(item, choice)),
+                        itemBuilder: (_) => [
+                          if (item.active)
+                            const PopupMenuItem(
+                              value: 'pause',
+                              child: Text('Pause'),
+                            ),
+                          if (item.resumable)
+                            PopupMenuItem(
+                              value: 'resume',
+                              child: Text(
+                                item.status == 'failed' ? 'Retry' : 'Resume',
+                              ),
+                            ),
+                          if (item.active || item.resumable)
+                            const PopupMenuItem(
+                              value: 'cancel',
+                              child: Text('Cancel transfer'),
+                            ),
+                          if (item.completed) ...[
+                            PopupMenuItem(
+                              value: 'open',
+                              child: Text(item.isApk ? 'Install' : 'Open'),
+                            ),
+                            const PopupMenuItem(
+                              value: 'share',
+                              child: Text('Share'),
+                            ),
+                            const PopupMenuItem(
+                              value: 'export',
+                              child: Text('Export to…'),
+                            ),
+                          ],
+                          if (!item.active)
+                            const PopupMenuItem(
+                              value: 'delete',
+                              child: Text('Delete'),
                             ),
                         ],
                       ),
-                    ),
-                    PopupMenuButton<String>(
-                      tooltip: 'Actions for ${item.name}',
-                      enabled: !busy.contains(item.id),
-                      onSelected: (choice) => unawaited(action(item, choice)),
-                      itemBuilder: (_) => [
-                        if (item.active)
-                          const PopupMenuItem(
-                            value: 'pause',
-                            child: Text('Pause'),
-                          ),
-                        if (item.resumable)
-                          PopupMenuItem(
-                            value: 'resume',
-                            child: Text(
-                              item.status == 'failed' ? 'Retry' : 'Resume',
-                            ),
-                          ),
-                        if (item.active || item.resumable)
-                          const PopupMenuItem(
-                            value: 'cancel',
-                            child: Text('Cancel transfer'),
-                          ),
-                        if (item.completed) ...const [
-                          PopupMenuItem(value: 'open', child: Text('Open')),
-                          PopupMenuItem(value: 'share', child: Text('Share')),
-                          PopupMenuItem(
-                            value: 'export',
-                            child: Text('Export to…'),
-                          ),
-                        ],
-                        if (!item.active)
-                          const PopupMenuItem(
-                            value: 'delete',
-                            child: Text('Delete'),
-                          ),
-                      ],
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -258,17 +287,4 @@ class _DownloadsScreenState extends State<DownloadsScreen>
       ),
     );
   }
-
-  String label(String status) => switch (status) {
-    'queued' => 'Waiting to start',
-    'downloading' => 'Downloading',
-    'verifying' => 'Verifying integrity',
-    'publishing' => 'Saving file',
-    'completed' => 'Completed',
-    'paused' => 'Paused',
-    'interrupted' => 'Interrupted',
-    'cancelled' => 'Cancelled',
-    'missing' => 'Missing',
-    _ => 'Failed',
-  };
 }

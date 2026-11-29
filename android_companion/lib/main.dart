@@ -43,6 +43,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   int generation = 0, tab = 0, libraryToken = 0;
   bool loading = true;
   String? error, selectedId;
+  bool searching = false;
+  String searchText = '';
+  final searchController = TextEditingController();
+  final searchFocus = FocusNode();
+
+  void openSearch() {
+    setState(() => searching = true);
+    searchFocus.requestFocus();
+  }
+
+  void closeSearch() {
+    searchController.clear();
+    searchFocus.unfocus();
+    setState(() {
+      searching = false;
+      searchText = '';
+    });
+  }
 
   @override
   void initState() {
@@ -54,6 +72,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    searchController.dispose();
+    searchFocus.dispose();
     super.dispose();
   }
 
@@ -82,7 +102,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   void select(String id) {
     if (id == selectedId) return;
-    setState(() => selectedId = id);
+    searchController.clear();
+    setState(() {
+      selectedId = id;
+      searching = false;
+      searchText = '';
+    });
     unawaited(persist(id));
   }
 
@@ -328,6 +353,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             api: widget.api,
             computer: computer,
             reloadToken: libraryToken,
+            query: searchText.trim().toLowerCase(),
           ),
         ),
       ],
@@ -338,69 +364,171 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final computer = current;
     final onFiles = tab == 0 && computer != null;
-    return Scaffold(
-      appBar: AppBar(
-        title: onFiles
-            ? ComputerPicker(
-                computers: computers,
-                selected: computer,
-                statusLabel: statusLabel,
-                statusTone: statusTone,
-                onSelect: (item) => select(item.id),
-                onAddress: () => unawaited(updateAddress(computer)),
-                onRemove: () => unawaited(remove(computer)),
-              )
-            : tab == 1
-            ? const PageTitle(
-                'Downloads',
-                'Saved in Downloads / FileHop on this phone',
-              )
-            : tab == 2
-            ? const PageTitle(
-                'Settings',
-                'Privacy and permissions for this phone',
-              )
-            : const Text('FileHop'),
-        toolbarHeight: tab == 0 && computer != null ? 64 : 72,
-        actions: [
-          if (onFiles) ...[
-            IconButton(
-              tooltip: 'Scan QR',
-              onPressed: scan,
-              icon: const Icon(Icons.qr_code_scanner),
-            ),
-            IconButton(
-              tooltip: 'Refresh computers',
-              onPressed: refresh,
-              icon: const Icon(Icons.refresh),
-            ),
-            const SizedBox(width: 4),
-          ],
-        ],
-      ),
-      body: switch (tab) {
-        1 => DownloadsScreen(api: widget.api),
-        2 => SettingsScreen(api: widget.api),
-        _ => filesTab(computer),
+    return PopScope(
+      canPop: !searching,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) closeSearch();
       },
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: tab,
-        onDestinationSelected: (value) => setState(() => tab = value),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.folder_outlined),
-            selectedIcon: Icon(Icons.folder),
-            label: 'Files',
+      child: Scaffold(
+        appBar: onFiles
+            ? PreferredSize(
+                preferredSize: const Size.fromHeight(68),
+                child: Material(
+                  color: Theme.of(context).colorScheme.surface,
+                  child: SafeArea(
+                    bottom: false,
+                    child: SizedBox(
+                      height: 68,
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        switchInCurve: Curves.easeOutCubic,
+                        transitionBuilder: (child, animation) => FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(
+                            position: Tween(
+                              begin: const Offset(0.04, 0),
+                              end: Offset.zero,
+                            ).animate(animation),
+                            child: child,
+                          ),
+                        ),
+                        child: searching
+                            ? _searchBar(context)
+                            : _mainBar(context, computer),
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            : AppBar(
+                toolbarHeight: 72,
+                title: tab == 1
+                    ? const PageTitle(
+                        'Downloads',
+                        'Saved in Downloads / FileHop on this phone',
+                      )
+                    : tab == 2
+                    ? const PageTitle(
+                        'Settings',
+                        'Privacy and permissions for this phone',
+                      )
+                    : const Text('FileHop'),
+              ),
+        body: switch (tab) {
+          1 => DownloadsScreen(api: widget.api),
+          2 => SettingsScreen(api: widget.api),
+          _ => filesTab(computer),
+        },
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: tab,
+          onDestinationSelected: (value) {
+            if (value != 0) closeSearch();
+            setState(() => tab = value);
+          },
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.folder_outlined),
+              selectedIcon: Icon(Icons.folder),
+              label: 'Files',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.download_outlined),
+              selectedIcon: Icon(Icons.download),
+              label: 'Downloads',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.settings_outlined),
+              selectedIcon: Icon(Icons.settings),
+              label: 'Settings',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _mainBar(BuildContext context, Computer computer) => Padding(
+    key: const ValueKey('main-bar'),
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+    child: Row(
+      children: [
+        Expanded(
+          child: ComputerPicker(
+            computers: computers,
+            selected: computer,
+            statusLabel: statusLabel,
+            statusTone: statusTone,
+            onSelect: (item) => select(item.id),
+            onAddress: () => unawaited(updateAddress(computer)),
+            onRemove: () => unawaited(remove(computer)),
           ),
-          NavigationDestination(
-            icon: Icon(Icons.download_outlined),
-            selectedIcon: Icon(Icons.download),
-            label: 'Downloads',
+        ),
+        const SizedBox(width: 8),
+        HeaderAction(
+          icon: Icons.search,
+          tooltip: 'Search files',
+          onPressed: openSearch,
+        ),
+        const SizedBox(width: 8),
+        HeaderAction(
+          icon: Icons.qr_code_scanner,
+          tooltip: 'Scan QR',
+          onPressed: scan,
+        ),
+        const SizedBox(width: 8),
+        HeaderAction(
+          icon: Icons.refresh,
+          tooltip: 'Refresh computers',
+          onPressed: refresh,
+        ),
+      ],
+    ),
+  );
+
+  Widget _searchBar(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      key: const ValueKey('search-bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          HeaderAction(
+            icon: Icons.arrow_back,
+            tooltip: 'Close search',
+            onPressed: closeSearch,
           ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: 'Settings',
+          const SizedBox(width: 8),
+          Expanded(
+            child: SizedBox(
+              height: headerControl,
+              child: TextField(
+                controller: searchController,
+                focusNode: searchFocus,
+                autofocus: true,
+                textInputAction: TextInputAction.search,
+                onChanged: (value) => setState(() => searchText = value),
+                style: const TextStyle(fontSize: 16),
+                decoration: InputDecoration(
+                  hintText: 'Search files',
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  suffixIcon: searchText.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear',
+                          icon: const Icon(Icons.close, size: 20),
+                          color: scheme.onSurfaceVariant,
+                          onPressed: () {
+                            searchController.clear();
+                            setState(() => searchText = '');
+                          },
+                        ),
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -544,17 +672,19 @@ class LibraryView extends StatefulWidget {
     required this.api,
     required this.computer,
     this.reloadToken = 0,
+    this.query = '',
   });
   final FileHop api;
   final Computer computer;
   final int reloadToken;
+  final String query;
   @override
   State<LibraryView> createState() => _LibraryViewState();
 }
 
 class _LibraryViewState extends State<LibraryView> {
   List<SharedFile> files = [];
-  String search = '', category = 'All', sort = 'Recent';
+  String category = 'All', sort = 'Recent';
   String? error;
   bool busy = true;
 
@@ -598,7 +728,7 @@ class _LibraryViewState extends State<LibraryView> {
         .where(
           (f) =>
               (category == 'All' || f.category == category) &&
-              f.name.toLowerCase().contains(search),
+              f.name.toLowerCase().contains(widget.query),
         )
         .toList();
     visible.sort(switch (sort) {
@@ -609,57 +739,53 @@ class _LibraryViewState extends State<LibraryView> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-          child: TextField(
-            decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search),
-              hintText: 'Find files',
-            ),
-            onChanged: (value) =>
-                setState(() => search = value.trim().toLowerCase()),
-          ),
-        ),
-        Row(
-          children: [
-            const SizedBox(width: 16),
-            Expanded(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final name in [
-                      'All',
-                      'Documents',
-                      'Images',
-                      'Media',
-                      'Other',
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          label: Text(name),
-                          selected: name == category,
-                          onSelected: (_) => setState(() => category = name),
+          padding: const EdgeInsets.only(top: 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 40,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.only(left: 16, right: 8),
+                    children: [
+                      for (final name in [
+                        'All',
+                        'Documents',
+                        'Images',
+                        'Media',
+                        'Other',
+                      ])
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8, top: 1),
+                          child: FilterPill(
+                            label: name,
+                            selected: name == category,
+                            onTap: () => setState(() => category = name),
+                          ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-            PopupMenuButton<String>(
-              tooltip: 'Sort files',
-              icon: const Icon(Icons.sort),
-              onSelected: (value) => setState(() => sort = value),
-              itemBuilder: (_) => [
-                for (final name in ['Recent', 'Name', 'Size'])
-                  CheckedPopupMenuItem(
-                    value: name,
-                    checked: name == sort,
-                    child: Text(name),
-                  ),
-              ],
-            ),
-          ],
+              PopupMenuButton<String>(
+                tooltip: 'Sort files',
+                icon: const Icon(Icons.sort),
+                offset: const Offset(0, 44),
+                onSelected: (value) => setState(() => sort = value),
+                itemBuilder: (_) => [
+                  for (final name in ['Recent', 'Name', 'Size'])
+                    CheckedPopupMenuItem(
+                      value: name,
+                      checked: name == sort,
+                      child: Text(name),
+                    ),
+                ],
+              ),
+              const SizedBox(width: 4),
+            ],
+          ),
         ),
         if (error != null)
           Padding(
@@ -716,7 +842,7 @@ class _LibraryViewState extends State<LibraryView> {
                       padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
                       child: Row(
                         children: [
-                          IconBadge(fileIcon(file.category)),
+                          IconBadge(fileIcon(file.category, file.name)),
                           const SizedBox(width: 14),
                           Expanded(
                             child: Column(
@@ -902,7 +1028,7 @@ class _FileScreenState extends State<FileScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    IconBadge(fileIcon(value.category), size: 56),
+                    IconBadge(fileIcon(value.category, value.name), size: 56),
                     const SizedBox(height: 16),
                     Text(
                       value.name,

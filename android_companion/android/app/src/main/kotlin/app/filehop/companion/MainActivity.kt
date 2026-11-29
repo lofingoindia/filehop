@@ -93,7 +93,14 @@ class MainActivity : FlutterActivity() {
         val mime = entry.getString("mime")
         when (method) {
             "openDownload" -> {
-                startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                val apk = entry.getString("name").endsWith(".apk", ignoreCase = true) || mime == apkMime
+                if (apk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                    // Android asks once per app: send the user to the "install unknown apps" switch.
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                    result.error("install-permission", "Allow FileHop to install apps, then tap the file again.", null)
+                    return
+                }
+                startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, if (apk) apkMime else mime)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                 result.success(null)
             }
@@ -151,5 +158,8 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
-    companion object { private const val exportRequest = 909 }
+    companion object {
+        private const val exportRequest = 909
+        private const val apkMime = "application/vnd.android.package-archive"
+    }
 }

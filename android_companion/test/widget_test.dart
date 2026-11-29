@@ -92,4 +92,19 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('selected_computer'), 'b' * 32);
   });
+
+  testWidgets('search icon turns the header into a search bar', (tester) async {
+    mockChannel([computer('a', 'Workshop', 'offline')]);
+    await tester.pumpWidget(const FileHopApp());
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.byTooltip('Search files'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.text('Workshop'), findsNothing);
+    await tester.tap(find.byTooltip('Close search'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Workshop'), findsOneWidget);
+  });
 }

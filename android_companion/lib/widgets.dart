@@ -331,7 +331,10 @@ class Notice extends StatelessWidget {
 }
 
 /// Icon for a file by its category.
-IconData fileIcon(String category) => switch (category) {
+IconData fileIcon(String category, [String name = '']) =>
+    name.toLowerCase().endsWith('.apk') ? Icons.android : _byCategory(category);
+
+IconData _byCategory(String category) => switch (category) {
   'Images' => Icons.image_outlined,
   'Documents' => Icons.description_outlined,
   'Media' => Icons.play_circle_outline,
@@ -567,4 +570,90 @@ class SkeletonPreview extends StatelessWidget {
     label: 'Loading preview',
     child: Shimmer(child: const Bone(height: 220, radius: 14)),
   );
+}
+
+/// Square tonal icon button used in headers. Every header control shares
+/// this size so the bar reads as one aligned row.
+const double headerControl = 44;
+
+class HeaderAction extends StatelessWidget {
+  const HeaderAction({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      icon: Icon(icon),
+      iconSize: 22,
+      style: IconButton.styleFrom(
+        fixedSize: const Size(headerControl, headerControl),
+        minimumSize: const Size(headerControl, headerControl),
+        padding: EdgeInsets.zero,
+        backgroundColor: scheme.surfaceContainerHigh,
+        foregroundColor: scheme.onSurface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+    );
+  }
+}
+
+/// Category filter pill with a smooth colour change between states.
+class FilterPill extends StatelessWidget {
+  const FilterPill({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    const duration = Duration(milliseconds: 220);
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: duration,
+          curve: Curves.easeOutCubic,
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? scheme.primary : scheme.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(
+              color: selected ? scheme.primary : scheme.outlineVariant,
+            ),
+          ),
+          child: AnimatedDefaultTextStyle(
+            duration: duration,
+            curve: Curves.easeOutCubic,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
+            ),
+            child: Text(label),
+          ),
+        ),
+      ),
+    );
+  }
 }

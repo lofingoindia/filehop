@@ -241,6 +241,7 @@ class Download {
   bool get active =>
       ['queued', 'downloading', 'verifying', 'publishing'].contains(status);
   bool get completed => status == 'completed';
+  bool get isApk => name.toLowerCase().endsWith('.apk');
   bool get resumable => ['paused', 'interrupted', 'failed'].contains(status);
   double get fraction =>
       size > 0 ? (bytes / size).clamp(0, 1) : (completed ? 1 : 0);
