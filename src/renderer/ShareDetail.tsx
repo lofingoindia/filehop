@@ -53,9 +53,11 @@ export function ShareDetail({ share, network, transfers, flash, onConfirm, onToa
             {formatBytes(share.size)} · <span className="mono" title={share.hash}>{share.hash.slice(0, 12)}</span>
           </p>
           <p className="detail-hint">
-            {paused
-              ? 'Sharing is paused. The link and QR code work again as soon as you resume.'
-              : 'Scan with your phone’s camera. Saving the file here updates it on the phone, same link.'}
+            {share.recovered
+              ? 'This share came from a backup. Check the file, then choose Resume to share it again under a new link.'
+              : paused
+                ? 'Sharing is paused. The link and QR code work again as soon as you resume.'
+                : 'Scan with your phone’s camera. Saving the file here updates it on the phone, same link.'}
           </p>
 
           <div className="actions">

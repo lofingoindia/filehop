@@ -108,9 +108,11 @@ internal class Connection(private val context: Context) {
         val all = vault.read("computers") ?: JSONObject()
         val result = JSONArray()
         for (key in all.keys()) {
-            val value = all.getJSONObject(key)
-            if (key.startsWith("pending:") && all.has(key.removePrefix("pending:"))) continue
-            result.put(public(value, if (key.startsWith("pending:")) "connecting" else "offline"))
+            val pending = key.startsWith("pending:")
+            val id = key.removePrefix("pending:")
+            val value = validPair(id, all.optJSONObject(key)) ?: continue
+            if (pending && validPair(id, all.optJSONObject(id)) != null) continue
+            result.put(public(value, if (pending) "connecting" else "offline"))
         }
         return result
     }
@@ -122,7 +124,7 @@ internal class Connection(private val context: Context) {
 
     fun session(id: String, manual: Endpoint? = null): JSONObject {
         val active = getPair(id)
-        val provisional = vault.read("computers")?.optJSONObject("pending:$id")
+        val provisional = validPair(id, vault.read("computers")?.optJSONObject("pending:$id"))
         try { return confirm(active, manual) }
         catch (err: FileHopError) {
             if (err.code != "revoked" || provisional == null || active.optString("credential") == provisional.optString("credential")) throw err
@@ -135,7 +137,10 @@ internal class Connection(private val context: Context) {
             request(pair, "/v1/session").use(::json)
         } else {
             validateEndpoint(manual)
-            getJson(pinned(pair, manual, "/v1/session")).also { rememberEndpoint(pair, manual) }
+            getJson(pinned(pair, manual, "/v1/session")).also {
+                if (it.getString("id") != pair.getString("id")) throw FileHopError("identity", "The computer identity changed.")
+                rememberEndpoint(pair, manual, manual = true)
+            }
         }
         return savePair(pair, info)
     }
@@ -218,8 +223,14 @@ internal class Connection(private val context: Context) {
     private fun getPair(id: String): JSONObject {
         require(idFormat.matches(id)) { "Invalid computer identifier." }
         val all = vault.read("computers")
-        return all?.optJSONObject(id) ?: all?.optJSONObject("pending:$id")
+        return validPair(id, all?.optJSONObject(id)) ?: validPair(id, all?.optJSONObject("pending:$id"))
             ?: throw FileHopError("removed", "This computer pairing was removed.")
+    }
+
+    private fun validPair(id: String, pair: JSONObject?): JSONObject? = pair?.takeIf {
+        idFormat.matches(id) && it.optString("id") == id &&
+            hashFormat.matches(it.optString("pin")) && secretFormat.matches(it.optString("credential")) &&
+            privateIpv4(it.optString("address")) && it.optInt("port") in 1024..65535
     }
 
     private fun public(pair: JSONObject, status: String) = JSONObject()
@@ -230,11 +241,8 @@ internal class Connection(private val context: Context) {
     private fun savePair(pair: JSONObject, info: JSONObject): JSONObject {
         val id = pair.getString("id")
         if (info.getString("id") != id) throw FileHopError("identity", "The computer identity changed.")
-        val saved = JSONObject(pair.toString()).apply {
-            remove("code")
-            put("name", info.getString("name"))
-            put("lastSeen", System.currentTimeMillis())
-        }
+        val name = info.getString("name")
+        var saved: JSONObject? = null
         updatePairs { all ->
             val active = all.optJSONObject(id)
             val pending = all.optJSONObject("pending:$id")
@@ -243,19 +251,28 @@ internal class Connection(private val context: Context) {
             if (!replaces && active?.optString("credential") != credential) {
                 throw FileHopError("removed", "This computer pairing was removed or replaced.")
             }
-            all.put(id, saved)
+            val current = if (replaces) pending!! else active!!
+            val now = System.currentTimeMillis()
+            val previousSeen = current.optLong("lastSeen")
+            if (replaces || current.optString("name") != name || now < previousSeen || now - previousSeen >= 60_000) {
+                current.remove("code")
+                current.put("name", name).put("lastSeen", now)
+                all.put(id, current)
+            }
             if (replaces) all.remove("pending:$id")
+            saved = current
         }
-        return public(saved, "online")
+        return public(checkNotNull(saved), "online")
     }
 
-    private fun rememberEndpoint(pair: JSONObject, endpoint: Endpoint) {
+    private fun rememberEndpoint(pair: JSONObject, endpoint: Endpoint, manual: Boolean = false) {
         val id = pair.getString("id")
-        pair.put("address", endpoint.address).put("port", endpoint.port)
+        val previous = Endpoint(pair.getString("address"), pair.getInt("port"))
         updatePairs { all ->
             for (key in listOf(id, "pending:$id")) {
                 val saved = all.optJSONObject(key) ?: continue
-                if (saved.optString("credential") == pair.optString("credential")) {
+                if (saved.optString("credential") == pair.optString("credential") &&
+                    (manual || (saved.optString("address") == previous.address && saved.optInt("port") == previous.port))) {
                     saved.put("address", endpoint.address).put("port", endpoint.port)
                 }
             }
@@ -264,8 +281,9 @@ internal class Connection(private val context: Context) {
 
     private fun updatePairs(update: (JSONObject) -> Unit) = synchronized(storeLock) {
         val all = vault.read("computers") ?: JSONObject()
+        val before = all.toString()
         update(all)
-        vault.write("computers", all)
+        if (all.toString() != before) vault.write("computers", all)
     }
 
     private fun request(
@@ -273,10 +291,16 @@ internal class Connection(private val context: Context) {
     ): Response {
         val previous = Endpoint(pair.getString("address"), pair.getInt("port"))
         val id = pair.getString("id")
-        try { return pinned(pair, previous, route, headers = headers, onCall = onCall) }
+        var attempted: Call? = null
+        try {
+            return pinned(pair, previous, route, headers = headers) {
+                attempted = it
+                onCall(it)
+            }
+        }
         catch (original: IOException) {
-            val next = discovery.find(id)
-            if (next == null || next == previous) throw original
+            if (attempted?.isCanceled() == true) throw original
+            val next = discovery.find(id, previous) ?: throw original
             val response = pinned(pair, next, route, headers = headers, onCall = onCall)
             if (response.isSuccessful) {
                 try { rememberEndpoint(pair, next) } catch (err: Exception) { response.close(); throw err }

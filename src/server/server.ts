@@ -318,8 +318,10 @@ export class FileHopServer extends EventEmitter {
       const etag = `"${share.hash}"`;
       const version = share.version;
       const requestedVersion = q.get('v');
+      const requestedHash = q.get('h');
       const ifMatch = req.headers['if-match'];
       if ((requestedVersion !== null && requestedVersion !== String(version)) ||
+        (requestedHash !== null && requestedHash !== share.hash) ||
         (ifMatch && ifMatch !== '*' && !ifMatch.split(',').some((tag) => tag.trim() === etag))) {
         return this.json(res, 412, { error: 'version-changed' });
       }
@@ -339,7 +341,7 @@ export class FileHopServer extends EventEmitter {
       }
 
       const ifRange = req.headers['if-range'];
-      const range = ifRange && ifRange !== etag ? null : parseRange(req.headers.range, size);
+      const range = size === 0 || (ifRange && ifRange !== etag) ? null : parseRange(req.headers.range, size);
       if (range === 'unsatisfiable') {
         res.writeHead(416, { 'Content-Range': `bytes */${size}`, ETag: etag });
         return void res.end();
@@ -359,7 +361,7 @@ export class FileHopServer extends EventEmitter {
         : null;
       if (length === 0) {
         res.end();
-        if (tracked) this.endStream(tracked, stream);
+        if (tracked) this.endStream(tracked, stream, true);
         return;
       }
       this.streams.set(res, { id: share.id, legacy: !!legacyToken });
@@ -394,13 +396,13 @@ export class FileHopServer extends EventEmitter {
       });
       try {
         await pipeline(handle.createReadStream({ start, end, highWaterMark: 256 * 1024, autoClose: false }), guard, res);
-        if (tracked) this.endStream(tracked, stream);
+        if (tracked) this.endStream(tracked, stream, true);
       } catch {
         res.destroy();
         if (changed) this.manager.schedule(share.id, 0);
         if (tracked) {
           if (changed || !authorized()) this.finish(tracked, 'aborted', true);
-          else this.endStream(tracked, stream);
+          else this.endStream(tracked, stream, false);
         }
       }
     } finally {
@@ -441,16 +443,16 @@ export class FileHopServer extends EventEmitter {
     return a;
   }
 
-  private endStream(a: ActiveTransfer, stream: TransferStream): void {
+  private endStream(a: ActiveTransfer, stream: TransferStream, completed: boolean): void {
     if (a.t.status !== 'active' || !a.streams.delete(stream)) return;
-    if (stream.sent) {
+    if (completed && stream.sent) {
       a.ranges = mergeRanges([...a.ranges, { start: stream.start, end: stream.start + stream.sent - 1 }]);
       // Never let arbitrary disjoint requests grow the retained progress without bound.
       if (a.ranges.length > 256) a.ranges.length = 256;
     }
     this.progress(a, true);
     if (a.streams.size) return;
-    if (a.t.bytes === a.t.total) this.finish(a, 'done');
+    if (a.t.bytes === a.t.total && (a.t.total > 0 || completed)) this.finish(a, 'done');
     else a.idle = setTimeout(() => this.finish(a, 'interrupted'), this.transferGraceMs);
   }
 

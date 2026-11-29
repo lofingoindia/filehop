@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import type { Settings, Share, VersionEntry } from '../shared/types';
+import { newShareToken } from './shares';
 
 export interface StoredData {
   settings: Settings;
@@ -44,7 +45,8 @@ function readShare(input: unknown): Share | null {
     id: s.id, token: s.token, path: s.path,
     name: path.basename(s.path), mime: 'application/octet-stream',
     version, hash, size, updatedAt, history,
-    status: s.status === 'paused' ? 'paused' : 'missing',
+    status: s.recovered === true || s.status === 'paused' ? 'paused' : 'missing',
+    ...(s.recovered === true ? { recovered: true } : {}),
     statSize: -1, statMtimeMs: -1,
   };
 }
@@ -81,7 +83,13 @@ export function loadData(file: string): StoredData {
   for (const candidate of [file, file + '.tmp', file + '.bak']) {
     const text = read(candidate);
     const stored = text === null ? null : decode(text);
-    if (stored) return stored.data;
+    if (!stored) continue;
+    if (candidate === file) return stored.data;
+    return {
+      ...stored.data,
+      // Fallback data may contain shares and credentials removed from the primary.
+      shares: stored.data.shares.map((share) => ({ ...share, recovered: true, status: 'paused', token: newShareToken() })),
+    };
   }
   return { settings: { ...DEFAULT_SETTINGS }, shares: [] };
 }

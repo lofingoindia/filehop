@@ -35,6 +35,7 @@ export class CompanionServer {
   private readonly sockets = new Set<Duplex>();
   private readonly reads = new Map<ServerResponse, string>();
   private responder: ReturnType<typeof getResponder> | null = null;
+  private service: ReturnType<ReturnType<typeof getResponder>['createService']> | null = null;
 
   constructor(
     readonly registry: Devices,
@@ -86,11 +87,14 @@ export class CompanionServer {
   async stop(): Promise<void> {
     this.registry.disconnect();
     const responder = this.responder;
+    const service = this.service;
     this.responder = null;
+    this.service = null;
+    if (service) await service.destroy().catch(this.logFailure);
+    if (responder) await responder.shutdown().catch(this.logFailure);
     const stopped = new Promise<void>((resolve) => this.tls.close(() => resolve()));
     for (const socket of this.sockets) socket.destroy();
     await stopped;
-    if (responder) await responder.shutdown().catch(this.logFailure);
   }
 
   private advertise(address: string, port: number): void {
@@ -101,6 +105,7 @@ export class CompanionServer {
         name: `FileHop-${id}`, hostname: `filehop-${id}`, type: 'filehop', port,
         txt: { id, v: '1' }, restrictedAddresses: [address], disabledIpv6: true,
       });
+      this.service = service;
       const responder = this.responder;
       void service.advertise().catch((error) => {
         if (this.responder === responder) this.logFailure(error);
@@ -122,7 +127,7 @@ export class CompanionServer {
       const page = Number(url.searchParams.get('page') ?? '0');
       if (!Number.isSafeInteger(page) || page < 0 || page > 10000) return json(res, 400, { error: 'invalid-page' });
       const start = page * PAGE_SIZE;
-      const all = this.manager.list();
+      const all = this.manager.list().filter((share) => !share.recovered);
       return json(res, 200, {
         files: all.slice(start, start + PAGE_SIZE).map((s) => this.shares.describe(s)),
         next: start + PAGE_SIZE < all.length ? page + 1 : null,
@@ -130,7 +135,7 @@ export class CompanionServer {
     }
     const id = /^\/v1\/shares\/([A-Za-z0-9_-]{12})(\/file)?$/.exec(url.pathname);
     const share = id ? this.manager.get(id[1]) : undefined;
-    if (!share) return json(res, 404, { error: 'share-unavailable' });
+    if (!share || share.recovered) return json(res, 404, { error: 'share-unavailable' });
     if (!id![2]) return json(res, 200, this.shares.describe(share));
     if (!url.searchParams.has('v') && !req.headers['if-match']) return json(res, 428, { error: 'version-required' });
     this.reads.set(res, device.id);

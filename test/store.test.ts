@@ -15,6 +15,27 @@ test('recovers a corrupted primary from the backup without replacing the evidenc
   assert.equal(await fs.readFile(file, 'utf8'), '{');
 });
 
+test('fallback share recovery rotates links and persists the need for local reactivation', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'filehop-store-fallback-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'filehop.json');
+  const snapshot = JSON.stringify({
+    settings: DEFAULT_SETTINGS,
+    shares: [{ id: 'a'.repeat(12), token: 'b'.repeat(32), path: path.join(dir, 'report.txt') }],
+  });
+  await fs.writeFile(file, snapshot);
+  await fs.writeFile(file + '.bak', snapshot);
+  assert.equal(loadData(file).shares[0].token, 'b'.repeat(32));
+  await fs.writeFile(file, '{');
+  const restored = loadData(file);
+  assert.equal(restored.shares[0].status, 'paused');
+  assert.equal(restored.shares[0].recovered, true);
+  assert.notEqual(restored.shares[0].token, 'b'.repeat(32));
+  await new JsonStore(file).save(restored);
+  assert.deepEqual(loadData(file).shares, restored.shares);
+  assert.equal(await fs.readFile(file + '.bak', 'utf8'), snapshot);
+});
+
 test('a synchronous read failure does not leave future flushes attached to a rejected write', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'filehop-store-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

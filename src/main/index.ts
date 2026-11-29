@@ -68,7 +68,8 @@ function main(): void {
   let initialized = false;
   let activateOnReady = !process.argv.includes(STARTUP);
   const shellDirectory = path.join(process.env.LOCALAPPDATA ?? path.join(app.getPath('home'), 'AppData', 'Local'), 'FileHopShell');
-  const pendingShellRequests = initialShellRequest ? [initialShellRequest] : [];
+  const pendingShellRequests = new Set(initialShellRequest ? [initialShellRequest] : []);
+  const importingShellRequests = new Set<string>();
   const qrCache = new Map<string, string>();
 
   const persist = () => store.save({ settings, shares: manager.list() });
@@ -124,14 +125,22 @@ function main(): void {
   }
 
   let lastInterfaces = '';
+  let lastReachable = '';
   const interfaceTimer = setInterval(() => {
+    void store.flush().catch(logFailure);
     const now = JSON.stringify(listInterfaces());
     if (now !== lastInterfaces || (network.error !== null && network.error !== 'not-connected')) {
       lastInterfaces = now;
       void rebind().catch(logFailure);
     } else if (companion && network.active && !companionPort) {
       void rebind().catch(logFailure);
-    } else if (companion?.registry.list(true).length) pushState();
+    }
+    const reachable = companion?.registry.list(!!companionPort).filter((device) => device.reachable)
+      .map((device) => device.id).join(',') ?? '';
+    if (lastReachable !== reachable) {
+      lastReachable = reachable;
+      pushState();
+    }
   }, 3000);
 
   // ---- state for the renderer ------------------------------------------------------------------
@@ -152,28 +161,39 @@ function main(): void {
   }
 
   async function buildState(): Promise<AppState> {
-    const shares: ShareView[] = [];
-    for (const s of manager.list()) {
+    const shares = manager.list().map(async (s): Promise<ShareView> => {
       const { token: _t, statSize: _s, statMtimeMs: _m, statCtimeMs: _c, statDev: _d, statIno: _i, ...rest } = s;
       const url = shareUrl(s);
-      shares.push({ ...rest, url, qr: url ? await qrFor(url) : null });
-    }
-    return {
-      shares, network, settings,
+      return { ...rest, url, qr: url ? await qrFor(url) : null };
+    });
+    const snapshot = {
+      network: { ...network }, settings,
       devices: companion?.registry.list(!!companionPort) ?? [],
       pairingError, pairingAvailable: !!companionPort,
       companionPort, autoStartError,
     };
+    return { ...snapshot, shares: await Promise.all(shares) };
   }
 
   let statePending = false;
+  let stateDirty = false;
   function pushState(): void {
-    if (statePending) return;
+    stateDirty = true;
+    if (statePending || quitting) return;
     statePending = true;
-    setTimeout(async () => {
-      statePending = false;
-      updateTray();
-      if (win && !win.isDestroyed()) win.webContents.send('state', await buildState());
+    setTimeout(() => {
+      stateDirty = false;
+      void (async () => {
+        if (quitting) return;
+        updateTray();
+        const target = win;
+        if (!target || target.isDestroyed()) return;
+        const snapshot = await buildState();
+        if (!quitting && target === win && !target.isDestroyed()) target.webContents.send('state', snapshot);
+      })().catch(logFailure).finally(() => {
+        statePending = false;
+        if (stateDirty) pushState();
+      });
     }, 30);
   }
 
@@ -193,7 +213,8 @@ function main(): void {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       // URL.origin is "null" for custom schemes, so compare protocol and host instead.
       const url = event.senderFrame ? new URL(event.senderFrame.url) : null;
-      if (!win || event.sender !== win.webContents || url?.protocol !== 'app:' || url.host !== APP_HOST) {
+      if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame ||
+        url?.protocol !== 'app:' || url.host !== APP_HOST) {
         throw new Error('Unauthorized');
       }
       return fn(...args);
@@ -277,9 +298,14 @@ function main(): void {
     settings = next;
     server.setPaused(next.sharingPaused);
     pushState();
-    await persist();
+    const saved = persist().catch((err: unknown) => {
+      logFailure(err);
+      throw new Error('The settings are active. FileHop could not save them and will retry.');
+    });
     if (p.autoStart !== undefined) reconcileAutoStart(true);
-    if (reconfigure) await rebind(true);
+    const [disk, listener] = await Promise.allSettled([saved, reconfigure ? rebind(true) : undefined]);
+    if (listener.status === 'rejected') throw listener.reason;
+    if (disk.status === 'rejected') throw disk.reason;
   });
 
   // ---- Windows tray and login registration -----------------------------------------------------
@@ -366,7 +392,7 @@ function main(): void {
     });
     win.on('query-session-end', () => void persist().catch(logFailure));
     win.on('closed', () => (win = null));
-    void win.loadURL(`app://${APP_HOST}/index.html`);
+    void win.loadURL(`app://${APP_HOST}/index.html`).catch(logFailure);
   }
 
   app.on('web-contents-created', (_e, contents) => {
@@ -376,6 +402,8 @@ function main(): void {
   });
 
   async function importShellRequest(id: string): Promise<void> {
+    if (importingShellRequests.has(id)) return;
+    importingShellRequests.add(id);
     try {
       const files = await readShellRequest(shellDirectory, id);
       if (quitting) return;
@@ -387,7 +415,15 @@ function main(): void {
           detail: result.rejected.slice(0, 10).join('\n'),
         });
       }
-    } catch (err) { logFailure(err); }
+    } catch (err) {
+      logFailure(err);
+      if (!quitting && win && !win.isDestroyed()) {
+        void dialog.showMessageBox(win, {
+          type: 'warning', title: 'FileHop could not import the selection',
+          message: 'Select the files again in File Explorer and choose Share with FileHop.',
+        }).catch(logFailure);
+      }
+    } finally { importingShellRequests.delete(id); }
   }
 
   app.on('second-instance', (_event, argv, _workingDirectory, data) => {
@@ -396,7 +432,8 @@ function main(): void {
     const id = typeof forwarded === 'string' ? shellRequestId([`--filehop-shell=${forwarded}`]) : null;
     if (!id || quitting) return;
     if (initialized) void importShellRequest(id);
-    else if (pendingShellRequests.length < 64) pendingShellRequests.push(id);
+    else if (pendingShellRequests.size < 64) pendingShellRequests.add(id);
+    else logFailure(new Error('Too many pending File Explorer selections.'));
   });
 
   app.whenReady().then(async () => {
@@ -434,10 +471,19 @@ function main(): void {
     }
     initialized = true;
     if (activateOnReady || !tray) showWindow();
-    for (const id of pendingShellRequests.splice(0)) void importShellRequest(id);
-    if (process.platform === 'win32') void removeOldShellRequests(shellDirectory).catch(logFailure);
+    const requests = [...pendingShellRequests].map(importShellRequest);
+    pendingShellRequests.clear();
+    if (process.platform === 'win32') {
+      void Promise.allSettled(requests).then(() => removeOldShellRequests(shellDirectory)).catch(logFailure);
+    }
     powerMonitor.on('resume', () => void rebind(true).catch(logFailure));
     void rebind().catch(logFailure);
+  }).catch((err: unknown) => {
+    logFailure(err);
+    if (!quitting) {
+      dialog.showErrorBox('FileHop could not start', 'Close FileHop and try opening it again.');
+      app.quit();
+    }
   });
 
   app.on('activate', () => {
@@ -448,14 +494,19 @@ function main(): void {
     if (!tray && process.platform !== 'darwin') app.quit();
   });
 
+  let shutdownReady = false;
   app.on('before-quit', (e) => {
+    if (shutdownReady) return;
+    e.preventDefault();
     if (quitting) return;
     quitting = true;
-    e.preventDefault();
     clearInterval(interfaceTimer);
     tray?.destroy();
     tray = null;
     Promise.allSettled([manager.close(), binding.finally(() => Promise.allSettled([server.close(), companion?.stop(), companion?.registry.flush()]))])
-      .then(() => persist()).catch(logFailure).finally(() => app.quit());
+      .then(() => persist()).catch(logFailure).finally(() => {
+        shutdownReady = true;
+        app.quit();
+      });
   });
 }

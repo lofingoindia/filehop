@@ -2,6 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -268,4 +269,59 @@ test('a new version mid-download aborts that transfer instead of sending a mixed
   server.off('transfers', onT);
   assert.ok(received < 40 * 1024 * 1024, 'client never got a complete body');
   assert.equal(statuses.at(-1), 'aborted');
+});
+
+test('a response closed before writing the body does not count as a completed transfer', async (t) => {
+  const fresh = new FileHopServer(manager, path.join(__dirname, '..', '..', 'src', 'server', 'mobile'), 20);
+  t.after(() => fresh.close());
+  const port = await fresh.listen('127.0.0.1', 0);
+  fresh.http.prependOnceListener('request', (_req: IncomingMessage, res: ServerResponse) => {
+    res.write = () => {
+      res.destroy();
+      return false;
+    };
+  });
+  const terminal = new Promise<string>((resolve) => fresh.on('transfers', (list: { status: string }[]) => {
+    const status = list[0]?.status;
+    if (status && status !== 'active') resolve(status);
+  }));
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/s/${share.id}/${share.token}/file?x=broken-pipe`));
+  assert.equal(await terminal, 'interrupted');
+});
+
+test('a browser download URL stays bound to its selected digest on a later range request', async () => {
+  const file = path.join(dir, 'browser-version.txt');
+  await fs.writeFile(file, 'first');
+  const added = await manager.add(file);
+  const url = `${origin}/s/${added.id}/${added.token}/file`;
+  const selected = `${url}?v=${added.version}&h=${added.hash}&dl=1`;
+  const initial = await fetch(selected, { headers: { Range: 'bytes=0-1' } });
+  assert.equal(initial.status, 206);
+  assert.equal(await initial.text(), 'fi');
+
+  await fs.writeFile(file, 'later');
+  manager.schedule(added.id, 0);
+  await manager.idle();
+  const pinned = await fetch(selected, { headers: { Range: 'bytes=2-' } });
+  assert.equal(pinned.status, 412);
+  const wrongDigest = await fetch(`${url}?v=${added.version}&h=${'0'.repeat(64)}`);
+  assert.equal(wrongDigest.status, 412);
+  assert.equal(await (await fetch(url)).text(), 'later');
+});
+
+test('an empty text share can be previewed and a filename extension cannot break the metadata type', async () => {
+  const file = path.join(dir, 'empty.txt');
+  await fs.writeFile(file, '');
+  const empty = await manager.add(file);
+  const url = `${origin}/s/${empty.id}/${empty.token}/file?v=${empty.version}`;
+  const result = await fetch(url, { headers: { Range: 'bytes=0-255' } });
+  assert.equal(result.status, 200);
+  assert.equal(await result.text(), '');
+
+  const unusualPath = path.join(dir, 'unusual.constructor');
+  await fs.writeFile(unusualPath, 'example');
+  const unusual = await manager.add(unusualPath);
+  const metadata = await fetch(`${origin}/s/${unusual.id}/${unusual.token}/meta`);
+  assert.equal(metadata.status, 200);
+  assert.equal((await metadata.json() as { mime: string }).mime, 'application/octet-stream');
 });

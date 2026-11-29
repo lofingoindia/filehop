@@ -35,7 +35,7 @@ const TYPES: Record<string, string> = {
 
 export function mimeFor(filePath: string): string {
   const ext = path.extname(filePath).slice(1).toLowerCase();
-  return TYPES[ext] ?? 'application/octet-stream';
+  return Object.hasOwn(TYPES, ext) ? TYPES[ext] : 'application/octet-stream';
 }
 
 /** What the phone can show inline. HTML and SVG-as-document are deliberately excluded. */

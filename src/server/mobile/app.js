@@ -259,13 +259,17 @@
   }
 
   // ---- downloads ----------------------------------------------------------------------------------
+  function versionedFileUrl(selected) {
+    return base + 'file?v=' + selected.version + '&h=' + encodeURIComponent(selected.sha256);
+  }
+
   function download() {
     if (!meta) return;
     if (latest && latest.version > meta.version) applyUpdate();
     var id = randomId();
     transfer = { id: id, state: 'starting', data: null, version: meta.version };
     var a = document.createElement('a');
-    a.href = base + 'file?dl=1&c=' + cid + '&x=' + id;
+    a.href = versionedFileUrl(meta) + '&dl=1&c=' + cid + '&x=' + id;
     a.download = meta.name;
     document.body.appendChild(a);
     a.click();
@@ -318,10 +322,10 @@
           (t.speed > 0 ? ' · ' + bytes(t.speed) + '/s · ' + duration((t.total - t.bytes) / t.speed) : '');
         break;
       case 'done':
-        title = 'Downloaded';
+        title = 'Transfer sent';
         pct = 100;
         box.classList.add('done');
-        detail = bytes(t.total) + ' saved by your browser. Look in your Downloads.';
+        detail = bytes(t.total) + ' sent by FileHop. Check your browser’s Downloads for the saved file.';
         break;
       case 'aborted':
         box.classList.add('failed');
@@ -354,7 +358,7 @@
   // ---- viewer -------------------------------------------------------------------------------------
   function openViewer() {
     if (!meta || !meta.preview) return;
-    var url = base + 'file?v=' + meta.version;
+    var url = versionedFileUrl(meta);
     if (meta.preview === 'pdf') { location.href = url; return; } // the browser's own PDF viewer
     var v = $('viewer'), body = $('viewer-body');
     body.innerHTML = '';
