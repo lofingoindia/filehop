@@ -36,19 +36,30 @@ export async function readShellRequest(directory: string, id: string): Promise<s
   const lock = await fs.open(claim, 'wx');
   try {
     const info = await fs.lstat(request);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_BYTES || Date.now() - info.mtimeMs > MAX_AGE) {
+    const age = Date.now() - info.mtimeMs;
+    if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_BYTES || age > MAX_AGE || age < -MAX_AGE) {
       throw new Error('Explorer request expired or was invalid.');
     }
     const file = await fs.open(request, 'r');
     try {
       const opened = await file.stat();
-      if (opened.ino !== info.ino || opened.dev !== info.dev || opened.size !== info.size) {
+      if (!opened.isFile() || opened.ino !== info.ino || opened.dev !== info.dev ||
+        opened.size !== info.size || opened.mtimeMs !== info.mtimeMs || opened.ctimeMs !== info.ctimeMs) {
         throw new Error('Explorer request changed.');
       }
       const buffer = Buffer.alloc(info.size + 1);
-      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-      if (bytesRead !== info.size) throw new Error('Explorer request changed.');
-      return parseShellSelection(buffer.subarray(0, bytesRead));
+      let received = 0;
+      while (received < buffer.length) {
+        const { bytesRead } = await file.read(buffer, received, buffer.length - received, received);
+        if (!bytesRead) break;
+        received += bytesRead;
+      }
+      const complete = await file.stat();
+      if (received !== info.size || complete.size !== info.size ||
+        complete.mtimeMs !== info.mtimeMs || complete.ctimeMs !== info.ctimeMs) {
+        throw new Error('Explorer request changed.');
+      }
+      return parseShellSelection(buffer.subarray(0, received));
     } finally { await file.close(); }
   } finally {
     await fs.unlink(request).catch(() => {});

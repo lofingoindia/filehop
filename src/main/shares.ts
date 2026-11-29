@@ -22,7 +22,7 @@ function newId(): string {
   return crypto.randomBytes(9).toString('base64url');
 }
 
-function newToken(): string {
+export function newShareToken(): string {
   return crypto.randomBytes(24).toString('base64url'); // 192 bits
 }
 
@@ -138,7 +138,7 @@ export class ShareManager extends EventEmitter {
     const now = Date.now();
     const share: Share = {
       id: newId(),
-      token: newToken(),
+      token: newShareToken(),
       path: abs,
       name: path.basename(abs),
       size: after.size,
@@ -176,6 +176,7 @@ export class ShareManager extends EventEmitter {
       this.changed(share, 'status');
     } else {
       // Status is settled by a fresh check: available or missing.
+      delete share.recovered;
       share.status = 'available';
       this.changed(share, 'status');
       this.schedule(id, 0);
@@ -185,7 +186,7 @@ export class ShareManager extends EventEmitter {
   regenerateToken(id: string): void {
     const share = this.shares.get(id);
     if (!share) return;
-    share.token = newToken();
+    share.token = newShareToken();
     this.changed(share, 'token');
   }
 
@@ -237,6 +238,7 @@ export class ShareManager extends EventEmitter {
   private async check(share: Share): Promise<void> {
     // Wait until size and mtime hold still across two looks, so a file mid-write is never hashed.
     let prev = await statFile(share.path);
+    if (prev && share.status !== 'missing' && matchesSnapshot(share, prev)) return;
     if (prev) {
       await sleep(this.stableIntervalMs);
       const cur = await statFile(share.path);

@@ -22,6 +22,7 @@ export interface Share {
   hash: string;
   updatedAt: number;
   status: ShareStatus;
+  recovered?: boolean;
   history: VersionEntry[];
   /** size and mtime at the moment `hash` was computed; used to spot unhashed edits. */
   statSize: number;

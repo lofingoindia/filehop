@@ -84,6 +84,17 @@ test('an in-place edit bumps the version exactly once', async () => {
   assert.deepEqual(s.history.map((v) => v.version), [2, 1]);
 });
 
+test('a redundant check does not reopen a validated file to hash it', async (t) => {
+  const file = path.join(dir, 'unchanged.bin');
+  await fs.writeFile(file, Buffer.alloc(1024 * 1024, 1));
+  const share = await manager.add(file);
+  const open = t.mock.method(fs, 'open');
+  manager.schedule(share.id, 0);
+  await manager.idle();
+  assert.equal(open.mock.callCount(), 0);
+  assert.equal(share.version, 1);
+});
+
 test('an atomic save (write temp file, rename over original) is detected', async () => {
   const file = path.join(dir, 'doc.md');
   await fs.writeFile(file, '# v1');

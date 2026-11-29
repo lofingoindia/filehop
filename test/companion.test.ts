@@ -74,7 +74,28 @@ test('pairing over TLS consumes one invite, protects the library, and preserves 
     Range: 'bytes=2-', 'If-Match': `"${share.hash}"`,
   });
   assert.deepEqual(resumed, { status: 206, body: 'llo' });
+
+  const largePath = path.join(dir, 'large.bin');
+  const largeSize = 16 * 1024 * 1024;
+  await fs.writeFile(largePath, Buffer.alloc(largeSize, 4));
+  const large = await manager.add(largePath);
+  const activeRead = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
+    const request = http.get({
+      hostname: '127.0.0.1', port, path: `/v1/shares/${large.id}/file?v=${large.version}`,
+      servername: `filehop-${devices.identity.id}.local`, ca: devices.identity.cert,
+      headers: { 'X-FileHop-Device': winner.id, Authorization: `Bearer ${winner.credential}` },
+    }, (response) => {
+      response.once('error', reject);
+      response.once('data', () => { response.pause(); resolve(response); });
+    });
+    request.once('error', reject);
+  });
+  assert.equal(activeRead.statusCode, 200);
+  const activeReadClosed = new Promise<void>((resolve) => activeRead.once('close', resolve));
   await devices.revoke(winner.id);
+  activeRead.resume();
+  await activeReadClosed;
+  assert.equal(activeRead.complete, false, 'revocation closes the already-streaming response');
   assert.equal((await req('/v1/shares', winner)).status, 401);
   assert.equal((await req('/v1/shares', second)).status, 200);
   assert.ok(!stored!.includes(second.credential));
@@ -85,4 +106,58 @@ test('pairing over TLS consumes one invite, protects the library, and preserves 
   assert.equal(restarted.list(true)[0].reachable, false, 'last-seen alone does not establish reachability');
   assert.equal(restarted.authenticate(winner.id, `Bearer ${winner.credential}`), null);
   assert.ok(restarted.authenticate(second.id, `Bearer ${second.credential}`));
+
+  const recoveredShare = { ...share, id: 'r'.repeat(12), status: 'paused' as const, recovered: true };
+  manager.load([recoveredShare]);
+  const recoveredRoute = `/v1/shares/${recoveredShare.id}`;
+  assert.equal((await req(recoveredRoute, second)).status, 404);
+  assert.equal(JSON.parse((await req('/v1/shares', second)).body).files.length, 2);
+  manager.setPaused(recoveredShare.id, false);
+  assert.equal((await req(recoveredRoute, second)).status, 200);
+  assert.equal(JSON.parse((await req('/v1/shares', second)).body).files.length, 3);
+
+  const record = JSON.parse(stored!);
+  record.devices.push({ id: 'cc'.repeat(16), fingerprint: 23 }, null);
+  stored = JSON.stringify(record);
+  const recovered = await Devices.open(store, () => now);
+  assert.equal(recovered.pin, devices.pin);
+  assert.ok(recovered.authenticate(second.id, `Bearer ${second.credential}`));
+  assert.equal(recovered.authenticate(winner.id, `Bearer ${winner.credential}`), null);
+
+  record.devices.push({ ...record.devices[0], name: 'Duplicate' });
+  stored = JSON.stringify(record);
+  const ambiguous = await Devices.open(store, () => now);
+  assert.equal(ambiguous.authenticate(second.id, `Bearer ${second.credential}`), null);
+});
+
+test('a failed pairing save can retry unless its invitation was cancelled or replaced', async () => {
+  let save: (value: string) => Promise<void> = async () => {};
+  const devices = await Devices.open({ load: async () => null, save: (value) => save(value) });
+  const device = { id: 'dd'.repeat(16), name: 'Lab phone', credential: crypto.randomBytes(32).toString('base64url') };
+  const invite = () => new URL(devices.invite('127.0.0.1', 8766).url).searchParams.get('code')!;
+
+  async function failSave(code: string, duringSave: () => void) {
+    let entered!: () => void;
+    const enteredSave = new Promise<void>((resolve) => { entered = resolve; });
+    let fail!: (error: Error) => void;
+    save = () => new Promise<void>((_resolve, reject) => { fail = reject; entered(); });
+    const attempt = assert.rejects(devices.pair({ ...device, code }), /write failed/);
+    await enteredSave;
+    duringSave();
+    fail(new Error('write failed'));
+    await attempt;
+    save = async () => {};
+  }
+
+  const cancelled = invite();
+  await failSave(cancelled, () => devices.cancelInvite());
+  await assert.rejects(devices.pair({ ...device, code: cancelled }), /invitation-unavailable/);
+
+  const old = invite();
+  let replacement = '';
+  await failSave(old, () => { replacement = invite(); });
+  await assert.rejects(devices.pair({ ...device, code: old }), /invitation-unavailable/);
+  await failSave(replacement, () => {});
+  await devices.pair({ ...device, code: replacement });
+  await assert.rejects(devices.pair({ ...device, code: replacement }), /invitation-unavailable/);
 });

@@ -79,16 +79,26 @@ export class Devices extends EventEmitter {
       const record = JSON.parse(value);
       if (record.schema !== 1 || !DEVICE_ID.test(record.identity?.id ?? '') ||
         typeof record.identity.key !== 'string' || typeof record.identity.cert !== 'string' ||
-        !Array.isArray(record.devices) || record.devices.length > MAX_DEVICES) throw new Error('Invalid pairing storage');
+        !Array.isArray(record.devices)) throw new Error('Invalid pairing storage');
       const devices = new Map<string, Device>();
+      const seen = new Set<string>();
       for (const d of record.devices) {
-        if (!DEVICE_ID.test(d?.id ?? '') || !DIGEST.test(d?.fingerprint ?? '') || typeof d.name !== 'string' ||
-          !Number.isSafeInteger(d.pairedAt) || !Number.isSafeInteger(d.lastSeen) || devices.has(d.id)) {
-          throw new Error('Invalid device record');
+        if (typeof d?.id !== 'string' || !DEVICE_ID.test(d.id)) continue;
+        if (seen.has(d.id)) {
+          devices.delete(d.id);
+          continue;
         }
+        seen.add(d.id);
+        if (typeof d.fingerprint !== 'string' || !DIGEST.test(d.fingerprint) ||
+          typeof d.name !== 'string' || !d.name.trim() || d.name.length > 100 ||
+          /[\u0000-\u001f\u007f]/.test(d.name) ||
+          !Number.isSafeInteger(d.pairedAt) || d.pairedAt < 0 ||
+          !Number.isSafeInteger(d.lastSeen) || d.lastSeen < 0) continue;
         // An application restart cannot prove a phone is still reachable.
         devices.set(d.id, d);
       }
+      if (devices.size > MAX_DEVICES) throw new Error('Pairing storage exceeds the device limit');
+      if (devices.size !== record.devices.length) console.warn('FileHop ignored invalid or ambiguous device records.');
       return new Devices(store, record.identity, devices, now);
     }
     const id = crypto.randomBytes(16).toString('hex');
@@ -137,16 +147,11 @@ export class Devices extends EventEmitter {
         throw new PairingError(410, 'invitation-unavailable');
       }
       if (!this.devices.has(id) && this.devices.size >= MAX_DEVICES) throw new PairingError(409, 'device-limit');
-      this.invitation = null;
       const previous = this.devices.get(id);
       const at = this.now();
       const next = new Map(this.devices).set(id, { id, name: name.trim(), fingerprint: digest(credential), pairedAt: at, lastSeen: at });
-      try {
-        await this.save(next);
-      } catch (err) {
-        if (!this.invitation && invite.until > this.now()) this.invitation = invite;
-        throw err;
-      }
+      await this.save(next);
+      if (this.invitation === invite) this.invitation = null;
       this.devices = next;
       this.recentlyActive.set(id, at);
       if (previous && previous.fingerprint !== next.get(id)!.fingerprint) this.emit('revoked', id);

@@ -20,9 +20,25 @@ async function main() {
   const resumable = await second.manager.add(large);
   let disconnect = true;
   let resumed = false;
+  let holdNext = false;
+  let held = null;
+  let onHeld;
   const serve = second.browser.file.bind(second.browser);
   second.browser.file = (req, res, share, ...other) => {
-    if (share.id === resumable.id && disconnect) {
+    if (share.id === resumable.id && holdNext) {
+      holdNext = false;
+      res.once('close', () => { if (held === res) held = null; });
+      const write = res.write.bind(res);
+      let prefix = false;
+      res.write = (...args) => {
+        if (prefix) return false;
+        prefix = true;
+        write(...args);
+        held = res;
+        onHeld?.();
+        return false;
+      };
+    } else if (share.id === resumable.id && disconnect) {
       disconnect = false;
       const write = res.write.bind(res);
       let prefix = false;
@@ -47,8 +63,19 @@ async function main() {
         await first.manager.idle();
       } else if (req.url === '/assert-resume') {
         if (!resumed) return res.writeHead(409).end();
+      } else if (req.url === '/hold-next') {
+        holdNext = true;
+      } else if (req.url === '/await-held') {
+        if (!held) await new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error('Transfer did not reach the fixture')), 8000);
+          onHeld = () => { clearTimeout(timeout); onHeld = undefined; resolve(); };
+        });
       } else if (req.url === '/revoke') {
         for (const device of first.devices.list(true)) await first.devices.revoke(device.id);
+      } else if (req.url === '/move-second') {
+        await second.api.stop();
+        second.port = await second.api.listen('127.0.0.1', 0, false);
+        res.setHeader('X-Test-Companion-Port', second.port);
       } else return res.writeHead(404).end();
       res.writeHead(204).end();
     } catch (error) { console.error(error); res.writeHead(500).end(); }

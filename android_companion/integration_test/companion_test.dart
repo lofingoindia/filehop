@@ -7,14 +7,18 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
-Future<void> alterFixture(String operation) async {
+Future<int?> alterFixture(String operation) async {
   const fixture = String.fromEnvironment('FILEHOP_TEST_FIXTURE');
   final client = HttpClient();
   try {
     final request = await client.postUrl(Uri.parse('$fixture/$operation'));
     final response = await request.close();
     expect(response.statusCode, 204);
+    final port = int.tryParse(
+      response.headers.value('X-Test-Companion-Port') ?? '',
+    );
     await response.drain<void>();
+    return port;
   } finally {
     client.close(force: true);
   }
@@ -139,6 +143,38 @@ void main() {
         final recovered = await waitForDownload(api, recovery);
         expect(recovered.completed, isTrue, reason: recovered.error);
         await alterFixture('assert-resume');
+
+        await alterFixture('hold-next');
+        final cancelled = await api.startDownload(
+          FileSource.paired(second.id, large.id),
+          second.name,
+          large,
+        );
+        await alterFixture('await-held');
+        await api.downloadAction(cancelled, 'cancel');
+        final cancelledEntry = await waitForDownload(api, cancelled);
+        expect(cancelledEntry.status, 'cancelled');
+        expect(cancelledEntry.bytes, 0);
+        await api.downloadAction(cancelled, 'delete');
+        expect(
+          (await api.downloads()).any((item) => item.id == cancelled),
+          isFalse,
+        );
+
+        final newPort = (await alterFixture('move-second'))!;
+        expect(newPort, isNot(second.port));
+        final moved = await api.session(
+          second,
+          address: second.address,
+          port: newPort,
+        );
+        expect(moved.id, second.id);
+        expect(moved.port, newPort);
+        expect(
+          (await api.library(second.id)).map((item) => item.name),
+          contains('Notes B.txt'),
+        );
+
         expect(
           (await api.downloads())
               .singleWhere((download) => download.id == id)
