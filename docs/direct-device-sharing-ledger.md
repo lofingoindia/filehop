@@ -8,8 +8,8 @@ Baseline is `ecb5bb5` on `main`. Work is isolated on `feat/direct-device-sharing
 | 2 | Enforce share and link policy on all desktop serving paths and expose policy controls | Desktop store | Passed |
 | 3 | Add authenticated invitations, direct reciprocal Windows trust and endpoint discovery | Registry and serving policy | Passed |
 | 4 | Move Android native records to SQLite and integrate unified pairing | Pairing protocol | Code complete, Android runtime verification pending |
-| 5 | Add the Windows remote library and persistent verified downloads | Direct trust and serving policy | In progress |
-| 6 | Verify integration, compatibility and packaging, document behavior, and open the PR | All preceding tasks | Pending |
+| 5 | Add the Windows remote library and persistent verified downloads | Direct trust and serving policy | Passed |
+| 6 | Verify integration, compatibility and packaging, document behavior, and open the PR | All preceding tasks | In progress |
 
 ## Desktop storage
 
@@ -61,3 +61,13 @@ Flutter 3.47.7 with Dart 3.13.5 reported no analysis issues. Four Flutter protoc
 - [Room overview](https://developer.android.com/training/data-storage/room)
 - [Android Keystore](https://developer.android.com/privacy-and-security/keystore)
 - [Bouncy Castle Java](https://www.bouncycastle.org/download/bouncy-castle-java/)
+
+## Windows receiving
+
+The isolated Electron main process pulls from directly paired computers through their pinned HTTPS sessions. The remote view exposes search, sorting, details, version refresh and bounded text or raster-image previews. The downloader records the peer, selected version and digest, destination, durable state and output in SQLite. Partial bytes stay under the selected destination in a staging folder. Resumed ranges must match the selected ETag, length and range. Final verification streams SHA-256 over the staged file and publishes the verified file with a no-overwrite hard link. Destination filesystems must support hard links.
+
+The targeted suite reproduced a file-handle stall after a successful transfer. Independent verification reads and automatic closure of the flushed writer fixed it. The 51-test desktop suite passed, including interrupted 14 MiB transfer recovery across SQLite restart, permission revocation, corruption retry, collision preservation and recovery after publication. Two disposable Electron windows completed pairing, granted one device access, browsed and previewed the file, and completed a verified download. Physical Windows and packaging remain in final qualification.
+
+- [HTTP range requests and validators](https://www.rfc-editor.org/rfc/rfc9110.html)
+- [Windows filename rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
+- [Node filesystem API](https://nodejs.org/docs/latest-v24.x/api/fs.html)

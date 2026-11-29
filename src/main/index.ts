@@ -29,6 +29,8 @@ import { FileHopServer } from '../server/server';
 import { CompanionServer } from '../server/companion';
 import { DEVICE_ID, Devices } from './devices';
 import { DesktopPeers } from './peers';
+import { Downloads } from './downloads';
+import { explainPeerError, RemoteFiles } from './remote-files';
 import { pairingCode, parsePeerAddress } from './peer-protocol';
 import { readShellRequest, removeOldShellRequests, shellRequestId } from './shell';
 
@@ -70,6 +72,7 @@ function main(): void {
   let companion: CompanionServer | null = null;
   let companionPort: number | null = null;
   let peers: DesktopPeers | null = null;
+  let remoteFiles: RemoteFiles | null = null;
   let pairingError: string | null = null;
   let network: NetworkState = { interfaces: [], active: null, port: null, error: null };
   let win: BrowserWindow | null = null;
@@ -83,6 +86,18 @@ function main(): void {
   const qrCache = new Map<string, string>();
 
   const logFailure = (error: unknown) => console.error('FileHop background operation failed:', error);
+  const downloadDirectory = () => settings.downloadDirectory ?? path.join(app.getPath('downloads'), 'FileHop');
+  const downloads = new Downloads(database, () => peers, downloadDirectory, logFailure);
+  let downloadRecovery = Promise.resolve();
+  let downloadUpdatePending = false;
+  downloads.on('change', () => {
+    if (downloadUpdatePending) return;
+    downloadUpdatePending = true;
+    setTimeout(() => {
+      downloadUpdatePending = false;
+      if (win && !win.isDestroyed() && !quitting) win.webContents.send('downloads', downloads.list());
+    }, 125);
+  });
   manager.on('update', pushState);
 
 
@@ -183,7 +198,7 @@ function main(): void {
       outgoingPairings: companion?.registry.enrollments().map(({ id, name, platform, enrollment }) => ({
         id, name, platform, expiresAt: enrollment!.expiresAt,
       })) ?? [],
-      companionPort, autoStartError,
+      companionPort, autoStartError, downloadDirectory: downloadDirectory(),
     };
     return { ...snapshot, shares: await Promise.all(shares) };
   }
@@ -315,6 +330,47 @@ function main(): void {
     if (typeof id !== 'string' || !DEVICE_ID.test(id)) throw new Error('Unknown device');
     return companion?.registry.revoke(id);
   });
+  const remote = () => {
+    if (!remoteFiles) throw new Error('Secure device storage is unavailable.');
+    return remoteFiles;
+  };
+  async function peerAction<T>(operation: () => Promise<T>): Promise<T> {
+    try { return await operation(); }
+    catch (err) { throw new Error(explainPeerError(err)); }
+  }
+  handle('remote:list', (id: unknown, address?: unknown) =>
+    peerAction(() => remote().library(knownId(id), address ? parsePeerAddress(address) : undefined)));
+  handle('remote:detail', (id: unknown, file: unknown) => {
+    if (typeof file !== 'string') throw new Error('Unknown shared file.');
+    return peerAction(() => remote().detail(knownId(id), file));
+  });
+  handle('remote:preview', (id: unknown, file: unknown) =>
+    peerAction(() => remote().preview(knownId(id), file)));
+  handle('downloads:list', () => downloads.list());
+  handle('downloads:start', (id: unknown, file: unknown) => peerAction(() => downloads.start(knownId(id), file)));
+  handle('downloads:choose-directory', async () => {
+    const result = await dialog.showOpenDialog(win!, {
+      title: 'Choose download folder', defaultPath: downloadDirectory(), properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths[0]) return;
+    const next = { ...settings, downloadDirectory: result.filePaths[0] };
+    database.saveSettings(next);
+    settings = next;
+    pushState();
+  });
+  handle('downloads:action', async (id: unknown, action: unknown) => {
+    const key = knownId(id);
+    if (action === 'pause' || action === 'resume' || action === 'cancel' || action === 'forget') {
+      await downloads.action(key, action);
+    } else if (action === 'open' || action === 'reveal') {
+      const file = await downloads.completedPath(key);
+      if (action === 'reveal') shell.showItemInFolder(file);
+      else {
+        const error = await shell.openPath(file);
+        if (error) throw new Error(error);
+      }
+    } else throw new Error('Unknown download action.');
+  });
   handle('app:quit', () => { setImmediate(() => app.quit()); });
   handle('settings:set', async (patch: unknown) => {
     const p = (patch ?? {}) as Partial<Settings>;
@@ -373,7 +429,9 @@ function main(): void {
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Open FileHop', click: () => showWindow() },
       { label: `View sharing status (${status})`, click: () => showWindow('sharing') },
-      { label: 'Connected devices', click: () => showWindow('devices') },
+      { label: 'Paired devices', click: () => showWindow('devices') },
+      { label: 'Shared with me', click: () => showWindow('library') },
+      { label: 'Downloads', click: () => showWindow('downloads') },
       { label: settings.sharingPaused ? 'Resume sharing' : 'Pause sharing', click: () => {
         const next = { ...settings, sharingPaused: !settings.sharingPaused };
         try {
@@ -497,15 +555,22 @@ function main(): void {
       companion = new CompanionServer(registry, manager, server, logFailure);
       peers = new DesktopPeers(registry, () => network.active && companionPort ?
         { address: network.active.address, port: companionPort } : null);
+      remoteFiles = new RemoteFiles(peers);
       registry.on('pairing', pushState);
       registry.on('change', pushState);
       registry.on('removed', (id: string) => manager.forgetDevice(id));
+      registry.on('revoked', (id: string) => {
+        try { downloads.disconnected(id); } catch (err) { logFailure(err); }
+      });
     } catch (err) {
       pairingError = 'FileHop could not open its secure pairing storage.';
       logFailure(err);
     }
     if (quitting) return;
     manager.load(database.load().shares);
+    downloadRecovery = downloads.recover().catch(logFailure);
+    await downloadRecovery;
+    if (quitting) return;
     if (process.platform === 'win32') {
       app.setAppUserModelId('app.filehop.desktop');
       const icon = nativeImage.createFromBuffer(fs.readFileSync(path.join(app.getAppPath(), 'assets', 'filehop.png')));
@@ -548,7 +613,7 @@ function main(): void {
     clearInterval(interfaceTimer);
     tray?.destroy();
     tray = null;
-    Promise.allSettled([manager.close(), binding.finally(() => Promise.allSettled([server.close(), companion?.stop(), companion?.registry.flush()]))])
+    Promise.allSettled([manager.close(), downloads.close().then(() => downloadRecovery), binding.finally(() => Promise.allSettled([server.close(), companion?.stop(), companion?.registry.flush()]))])
       .then(() => database.close()).catch(logFailure).finally(() => {
         shutdownReady = true;
         app.quit();

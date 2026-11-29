@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { AppState, ShareView, Transfer } from '../shared/types';
 import { DevicePanel } from './DevicePanel';
+import { DownloadsPanel, RemoteLibraryPanel } from './ReceivingPanels';
 import { ShareDetail } from './ShareDetail';
 import { ConfirmDialog, FileIcon, Icon, formatBytes, type ConfirmRequest } from './ui';
 
@@ -16,6 +17,8 @@ export function App() {
   const [help, setHelp] = useState(false);
   const [devices, showDevices] = useState(false);
   const [settings, showSettings] = useState(false);
+  const [library, showLibrary] = useState(false);
+  const [downloads, showDownloads] = useState(false);
   const [sharing, showSharing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [firewallTip, setFirewallTip] = useState(() => localStorage.getItem('fh-firewall-tip') !== 'done');
@@ -50,6 +53,8 @@ export function App() {
       showDevices(panel === 'devices');
       showSettings(panel === 'settings');
       showSharing(panel === 'sharing');
+      showLibrary(panel === 'library');
+      showDownloads(panel === 'downloads');
     });
     return () => {
       offState();
@@ -125,7 +130,8 @@ export function App() {
   return (
     <div className={`app ${dragging ? 'dragging' : ''}`}>
       {shares.length === 0 ? (
-        <EmptyState state={state} onDevices={() => showDevices(true)} onSettings={() => showSettings(true)} />
+        <EmptyState state={state} onDevices={() => showDevices(true)} onSettings={() => showSettings(true)}
+          onLibrary={() => showLibrary(true)} onDownloads={() => showDownloads(true)} />
       ) : (
         <>
           <aside className="sidebar">
@@ -136,6 +142,8 @@ export function App() {
               </button>
             </header>
             <ShareList shares={shares} selected={selected} flashing={flashing} transfers={transfers} onSelect={setSelected} />
+            <button className="btn small devices-button" onClick={() => showLibrary(true)}>Shared with me</button>
+            <button className="btn small devices-button" onClick={() => showDownloads(true)}>Downloads</button>
             <button className="btn small devices-button" onClick={() => showDevices(true)}>Paired devices</button>
             <button className="btn small devices-button" onClick={() => showSettings(true)}>Settings</button>
             <p className="drop-hint">Drop files anywhere to add them</p>
@@ -182,6 +190,11 @@ export function App() {
       )}
       {settings && <SharingSettings state={state} onClose={() => showSettings(false)} />}
       {sharing && <SharingSettings state={state} statusOnly onClose={() => showSharing(false)} />}
+      {library && <RemoteLibraryPanel state={state} onClose={() => showLibrary(false)} onDownloads={() => {
+        showLibrary(false);
+        showDownloads(true);
+      }} />}
+      {downloads && <DownloadsPanel state={state} onClose={() => showDownloads(false)} />}
       {devices && <DevicePanel state={state} onClose={() => showDevices(false)} />}
       {help && <HelpPanel state={state} onClose={() => setHelp(false)} />}
       {confirm && <ConfirmDialog req={confirm} onClose={() => setConfirm(null)} />}
@@ -289,7 +302,9 @@ function NetworkFooter({ state, onHelp }: { state: AppState; onHelp: () => void 
   );
 }
 
-function EmptyState({ state, onDevices, onSettings }: { state: AppState; onDevices: () => void; onSettings: () => void }) {
+function EmptyState({ state, onDevices, onSettings, onLibrary, onDownloads }: {
+  state: AppState; onDevices: () => void; onSettings: () => void; onLibrary: () => void; onDownloads: () => void;
+}) {
   const { active, port } = state.network;
   return (
     <main className="empty">
@@ -306,6 +321,8 @@ function EmptyState({ state, onDevices, onSettings }: { state: AppState; onDevic
         </span>
       </button>
       <div className="empty-actions">
+        <button className="btn" onClick={onLibrary}>Shared with me</button>
+        <button className="btn" onClick={onDownloads}>Downloads</button>
         <button className="btn" onClick={onDevices}>Paired devices</button>
         <button className="btn" onClick={onSettings}>Settings</button>
       </div>

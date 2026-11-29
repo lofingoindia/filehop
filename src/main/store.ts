@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import path from 'node:path';
 import type { Device } from './devices';
-import type { Settings, Share, VersionEntry } from '../shared/types';
+import type { IncomingDownload, Settings, Share, VersionEntry } from '../shared/types';
 import { newShareToken } from './shares';
 
 export interface StoredData {
@@ -114,7 +114,7 @@ export interface PairingStore {
 }
 
 const APPLICATION_ID = 0x46484f50;
-const DATABASE_VERSION = 3;
+const DATABASE_VERSION = 4;
 
 function archiveLegacy(files: string[]): void {
   for (const file of files) {
@@ -145,6 +145,19 @@ export class DesktopStore {
         ALTER TABLE devices ADD COLUMN platform TEXT NOT NULL DEFAULT 'Android' CHECK (platform IN ('Android', 'Windows'));
         ALTER TABLE devices ADD COLUMN remote_cipher BLOB;
         PRAGMA user_version=3;
+      `));
+      if (version < 4) this.transaction(() => this.db.exec(`
+        ALTER TABLE settings ADD COLUMN download_directory TEXT;
+        CREATE TABLE incoming_downloads (
+          id TEXT PRIMARY KEY, peer_id TEXT NOT NULL, peer_name TEXT NOT NULL, share_id TEXT NOT NULL,
+          name TEXT NOT NULL, size INTEGER NOT NULL CHECK (size >= 0), version INTEGER NOT NULL CHECK (version > 0),
+          sha256 TEXT NOT NULL, directory TEXT NOT NULL, output TEXT,
+          status TEXT NOT NULL CHECK (status IN ('queued', 'downloading', 'verifying', 'publishing',
+            'interrupted', 'paused', 'failed', 'complete', 'missing', 'cancelled')),
+          bytes INTEGER NOT NULL CHECK (bytes BETWEEN 0 AND size), error TEXT,
+          started_at INTEGER NOT NULL, completed_at INTEGER
+        ) STRICT;
+        PRAGMA user_version=4;
       `));
       archiveLegacy([legacyFile, legacyFile + '.tmp', legacyFile + '.bak']);
     } catch (err) {
@@ -184,7 +197,8 @@ export class DesktopStore {
           paired_at INTEGER NOT NULL, last_seen INTEGER NOT NULL
         ) STRICT;
       `);
-      this.writeSettings(data.settings);
+      this.db.prepare('INSERT INTO settings VALUES (1, ?, ?, ?, ?)').run(data.settings.port,
+        data.settings.interfaceName, Number(data.settings.autoStart), Number(data.settings.sharingPaused));
       const insert = this.db.prepare('INSERT INTO shares VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
       for (const share of data.shares) {
         insert.run(share.id, share.token, share.path, share.version, share.hash, share.size, share.updatedAt,
@@ -223,6 +237,7 @@ export class DesktopStore {
     return { settings: {
       port: settings.port as number, interfaceName: settings.interface_name as string | null,
       autoStart: settings.auto_start === 1, sharingPaused: settings.sharing_paused === 1,
+      ...(typeof settings.download_directory === 'string' ? { downloadDirectory: settings.download_directory } : {}),
     }, shares };
   }
 
@@ -239,7 +254,34 @@ export class DesktopStore {
     };
   }
 
-  saveSettings(settings: Settings): void { this.writeSettings(settings); }
+  saveSettings(settings: Settings): void {
+    this.db.prepare(`
+      UPDATE settings SET port=?, interface_name=?, auto_start=?, sharing_paused=?, download_directory=? WHERE singleton=1
+    `).run(settings.port, settings.interfaceName, Number(settings.autoStart), Number(settings.sharingPaused), settings.downloadDirectory ?? null);
+  }
+
+  downloads(): IncomingDownload[] {
+    const rows = this.db.prepare(`
+      SELECT id, peer_id AS peerId, peer_name AS peerName, share_id AS shareId, name, size, version, sha256,
+        directory, output, status, bytes, error, started_at AS startedAt, completed_at AS completedAt
+      FROM incoming_downloads ORDER BY started_at DESC
+    `).all();
+    return rows.map((row) => ({ ...row, speed: 0 }) as unknown as IncomingDownload);
+  }
+
+  saveDownload(download: IncomingDownload): void {
+    this.db.prepare(`
+      INSERT INTO incoming_downloads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET output=excluded.output, status=excluded.status,
+        bytes=excluded.bytes, error=excluded.error, completed_at=excluded.completed_at
+    `).run(download.id, download.peerId, download.peerName, download.shareId, download.name,
+      download.size, download.version, download.sha256, download.directory, download.output, download.status,
+      download.bytes, download.error, download.startedAt, download.completedAt);
+  }
+
+  deleteDownload(id: string): void {
+    this.db.prepare('DELETE FROM incoming_downloads WHERE id=?').run(id);
+  }
 
   saveShare(share: Share, kind?: import('./shares').ShareEvent): void {
     this.transaction(() => {
@@ -255,14 +297,6 @@ export class DesktopStore {
   }
 
   removeShare(id: string): void { this.db.prepare('DELETE FROM shares WHERE id = ?').run(id); }
-
-  private writeSettings(settings: Settings): void {
-    this.db.prepare(`
-      INSERT INTO settings VALUES (1, ?, ?, ?, ?)
-      ON CONFLICT(singleton) DO UPDATE SET port=excluded.port, interface_name=excluded.interface_name,
-        auto_start=excluded.auto_start, sharing_paused=excluded.sharing_paused
-    `).run(settings.port, settings.interfaceName, Number(settings.autoStart), Number(settings.sharingPaused));
-  }
 
   private writeShare(share: Share): void {
     this.db.prepare(`

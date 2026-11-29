@@ -44,6 +44,7 @@ export interface Settings {
   interfaceName: string | null;
   autoStart: boolean;
   sharingPaused: boolean;
+  downloadDirectory?: string;
 }
 
 export interface NetInterface {
@@ -111,7 +112,49 @@ export interface DeviceView {
   reachable: boolean;
 }
 
-export type DesktopPanel = 'sharing' | 'devices' | 'settings';
+export interface RemoteFile {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  version: number;
+  sha256: string;
+  updatedAt: number;
+  status: ShareStatus;
+  preview: 'text' | 'image' | null;
+}
+
+export interface RemotePreview {
+  mime: string;
+  bytes: Uint8Array;
+  truncated: boolean;
+}
+
+export type DownloadStatus = 'queued' | 'downloading' | 'verifying' | 'publishing' |
+  'interrupted' | 'paused' | 'failed' | 'complete' | 'missing' | 'cancelled';
+
+export type DownloadAction = 'pause' | 'resume' | 'cancel' | 'forget' | 'reveal' | 'open';
+
+export interface IncomingDownload {
+  id: string;
+  peerId: string;
+  peerName: string;
+  shareId: string;
+  name: string;
+  size: number;
+  version: number;
+  sha256: string;
+  directory: string;
+  output: string | null;
+  status: DownloadStatus;
+  bytes: number;
+  speed: number;
+  error: string | null;
+  startedAt: number;
+  completedAt: number | null;
+}
+
+export type DesktopPanel = 'sharing' | 'devices' | 'settings' | 'library' | 'downloads';
 
 export interface AppState {
   shares: ShareView[];
@@ -124,6 +167,7 @@ export interface AppState {
   pairingAvailable: boolean;
   companionPort: number | null;
   autoStartError: string | null;
+  downloadDirectory: string;
 }
 
 /** The API exposed by the preload as `window.filehop`. */
@@ -148,6 +192,14 @@ export interface FileHopApi {
   cancelPairing(id: string): Promise<void>;
   cancelInvite(): Promise<void>;
   revokeDevice(id: string): Promise<void>;
+  remoteLibrary(id: string, address?: string): Promise<RemoteFile[]>;
+  remoteDetail(peerId: string, shareId: string): Promise<RemoteFile>;
+  remotePreview(peerId: string, file: RemoteFile): Promise<RemotePreview>;
+  chooseDownloadDirectory(): Promise<void>;
+  downloads(): Promise<IncomingDownload[]>;
+  download(peerId: string, file: RemoteFile): Promise<string>;
+  downloadAction(id: string, action: DownloadAction): Promise<void>;
+  onDownloads(cb: (downloads: IncomingDownload[]) => void): () => void;
   quit(): Promise<void>;
   onNavigate(cb: (panel: DesktopPanel) => void): () => void;
   onState(cb: (state: AppState) => void): () => void;

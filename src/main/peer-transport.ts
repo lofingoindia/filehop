@@ -55,7 +55,11 @@ export async function requestPeer(endpoint: PeerEndpoint, route: string, options
         ...(data && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }),
         ...options.headers,
       },
-    }, resolve);
+    }, (response) => {
+      // The caller may attach its reader after a cancellation has already closed the socket.
+      response.on('error', () => {});
+      resolve(response);
+    });
     req.once('error', reject);
     req.setTimeout(25_000, () => req.destroy(new PeerError(0, 'network-timeout')));
     req.end(data);
