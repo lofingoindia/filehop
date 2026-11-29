@@ -24,6 +24,20 @@ Future<int?> alterFixture(String operation) async {
   }
 }
 
+Future<Map<String, dynamic>> freshInvites() async {
+  const fixture = String.fromEnvironment('FILEHOP_TEST_FIXTURE');
+  final client = HttpClient();
+  try {
+    final request = await client.postUrl(Uri.parse('$fixture/invites'));
+    final response = await request.close();
+    expect(response.statusCode, 200);
+    return jsonDecode(await response.transform(utf8.decoder).join())
+        as Map<String, dynamic>;
+  } finally {
+    client.close(force: true);
+  }
+}
+
 Future<Download> waitForDownload(FileHop api, int id) async {
   final timer = Stopwatch()..start();
   while (timer.elapsed < const Duration(seconds: 35)) {
@@ -51,16 +65,18 @@ void main() {
     'two trusted computers, browser QR, verified MediaStore download, version update, revocation',
     (tester) async {
       const api = FileHop();
-      const firstQr = String.fromEnvironment('FILEHOP_TEST_FIRST');
-      const secondQr = String.fromEnvironment('FILEHOP_TEST_SECOND');
+      const fixture = String.fromEnvironment('FILEHOP_TEST_FIXTURE');
       const url = String.fromEnvironment('FILEHOP_TEST_LINK');
       expect(
-        firstQr,
+        fixture,
         isNotEmpty,
         reason: 'Pass fixture settings with --dart-define-from-file.',
       );
       await tester.pumpWidget(const FileHopApp());
       await tester.runAsync(() async {
+        final invites = await freshInvites();
+        final firstQr = invites['first'] as String;
+        final secondQr = invites['second'] as String;
         final uri = Uri.parse(firstQr);
         final pin = uri.queryParameters['pin']!;
         final changedPin =
@@ -79,9 +95,7 @@ void main() {
           await api.beginPairingQr(firstQr),
         );
         final secondEndpoint = Uri.parse(secondQr).queryParameters;
-        final secondCode = const String.fromEnvironment(
-          'FILEHOP_TEST_SECOND_CODE',
-        );
+        final secondCode = invites['code'] as String;
         final second = await completePairing(
           api,
           await api.beginPairingCode(

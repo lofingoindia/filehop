@@ -58,7 +58,15 @@ async function main() {
   const administrator = http.createServer(async (req, res) => {
     try {
       if (req.method !== 'POST') return res.writeHead(405).end();
-      if (req.url === '/update') {
+      if (req.url === '/invites') {
+        const secondInvite = second.devices.invite(emulatorHost, second.port);
+        const response = JSON.stringify({
+          first: first.devices.invite(emulatorHost, first.port).url,
+          second: secondInvite.url,
+          code: secondInvite.code,
+        });
+        return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(response);
+      } else if (req.url === '/update') {
         await fs.writeFile(first.file, 'updated by the integration test\n');
         first.manager.schedule(first.share.id, 0);
         await first.manager.idle();
@@ -82,11 +90,7 @@ async function main() {
     } catch (error) { console.error(error); res.writeHead(500).end(); }
   });
   await new Promise((resolve) => administrator.listen(0, '127.0.0.1', resolve));
-  const secondInvite = second.devices.invite(emulatorHost, second.port);
   await fs.writeFile(configPath, JSON.stringify({
-    FILEHOP_TEST_FIRST: first.devices.invite(emulatorHost, first.port).url,
-    FILEHOP_TEST_SECOND: secondInvite.url,
-    FILEHOP_TEST_SECOND_CODE: secondInvite.code,
     FILEHOP_TEST_LINK: `http://${emulatorHost}:${first.legacyPort}/s/${first.share.id}/${first.share.token}`,
     FILEHOP_TEST_FIXTURE: `http://${emulatorHost}:${administrator.address().port}`,
   }));

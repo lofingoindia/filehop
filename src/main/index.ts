@@ -23,7 +23,8 @@ import {
 } from 'electron';
 import QRCode from 'qrcode';
 import type { AppState, DesktopPanel, NetworkState, Settings, Share, ShareView, Transfer } from '../shared/types';
-import { DesktopStore } from './store';
+import { DesktopStore, type ProfileProtection } from './store';
+import { openProfileProtection } from './protection';
 import { ShareManager } from './shares';
 import { listInterfaces, pickInterface } from './network';
 import { FileHopServer } from '../server/server';
@@ -48,9 +49,11 @@ if (!app.requestSingleInstanceLock({ shellRequest: initialShellRequest })) {
     if (pendingInstances.length < 64) pendingInstances.push({ argv, data });
   };
   app.on('second-instance', collect);
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
+    const profile = app.getPath('userData');
+    const protection = await openProfileProtection(profile);
     app.off('second-instance', collect);
-    main(pendingInstances);
+    main(profile, protection, pendingInstances);
   }).catch((err: unknown) => {
     console.error('FileHop startup failed:', err);
     dialog.showErrorBox('FileHop could not start', 'Close FileHop and try opening it again.');
@@ -58,17 +61,11 @@ if (!app.requestSingleInstanceLock({ shellRequest: initialShellRequest })) {
   });
 }
 
-function main(pendingInstances: Array<{ argv: string[]; data: unknown }>): void {
-  const profile = app.getPath('userData');
+function main(profile: string, protection: ProfileProtection, pendingInstances: Array<{ argv: string[]; data: unknown }>): void {
   let store: DesktopStore | undefined;
   let data: ReturnType<DesktopStore['load']>;
   try {
-    fs.mkdirSync(profile, { recursive: true });
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('FileHop could not unlock the operating system’s secure storage.');
-    store = new DesktopStore(path.join(profile, 'filehop.sqlite'), path.join(profile, 'filehop.json'), {
-      encrypt: (text) => safeStorage.encryptString(text),
-      decrypt: (cipher) => safeStorage.decryptString(cipher),
-    });
+    store = new DesktopStore(path.join(profile, 'filehop.sqlite'), path.join(profile, 'filehop.json'), protection);
     data = store.load();
   } catch (err) {
     store?.close();
