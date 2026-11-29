@@ -21,6 +21,8 @@ const api: FileHopApi = {
   addFiles: (files: File[]) => ipcRenderer.invoke('shares:add', files.map((f) => webUtils.getPathForFile(f)).filter(Boolean)),
   removeShare: (id: string) => ipcRenderer.invoke('shares:remove', id),
   setPaused: (id: string, paused: boolean) => ipcRenderer.invoke('shares:pause', id, paused),
+  setAudience: (id, mode, recipients) => ipcRenderer.invoke('shares:audience', id, mode, recipients),
+  setLinkEnabled: (id, enabled) => ipcRenderer.invoke('shares:link', id, enabled),
   regenerateToken: (id: string) => ipcRenderer.invoke('shares:regenerate', id),
   showInFolder: (id: string) => ipcRenderer.invoke('shares:reveal', id),
   copyLink: (id: string) => ipcRenderer.invoke('shares:copy', id),

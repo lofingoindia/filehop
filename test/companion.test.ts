@@ -64,6 +64,10 @@ test('pairing over TLS consumes one invite, protects the library, and preserves 
   assert.equal((await req('/v1/session', winner)).status, 200, 'a lost response can be recovered using the saved credential');
   assert.equal((await req('/v1/pair', undefined, { ...second, code: invite() })).status, 200);
   assert.equal(devices.list(true).length, 2);
+  assert.deepEqual(JSON.parse((await req('/v1/shares', winner)).body).files, []);
+  assert.equal((await req(`/v1/shares/${share.id}`, winner)).status, 404);
+  manager.setAudience(share.id, 'specific', [second.id]);
+  assert.equal((await req(`/v1/shares/${share.id}/file?v=1`, winner, undefined, { Range: 'bytes=0-' })).status, 404);
   const catalog = JSON.parse((await req('/v1/shares', second)).body);
   assert.equal(catalog.files[0].id, share.id);
   assert.equal(catalog.files[0].sha256, share.hash);
@@ -79,6 +83,7 @@ test('pairing over TLS consumes one invite, protects the library, and preserves 
   const largeSize = 16 * 1024 * 1024;
   await fs.writeFile(largePath, Buffer.alloc(largeSize, 4));
   const large = await manager.add(largePath);
+  manager.setAudience(large.id, 'all', []);
   const activeRead = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
     const request = http.get({
       hostname: '127.0.0.1', port, path: `/v1/shares/${large.id}/file?v=${large.version}`,
@@ -92,10 +97,13 @@ test('pairing over TLS consumes one invite, protects the library, and preserves 
   });
   assert.equal(activeRead.statusCode, 200);
   const activeReadClosed = new Promise<void>((resolve) => activeRead.once('close', resolve));
-  await devices.revoke(winner.id);
+  manager.setAudience(large.id, 'specific', [second.id]);
   activeRead.resume();
   await activeReadClosed;
-  assert.equal(activeRead.complete, false, 'revocation closes the already-streaming response');
+  assert.equal(activeRead.complete, false, 'share revocation closes the already-streaming response');
+  assert.equal((await req(`/v1/shares/${large.id}/file?v=1`, winner)).status, 404);
+  assert.equal((await req(`/v1/shares/${large.id}/file?v=1`, second, undefined, { Range: 'bytes=0-4' })).status, 206);
+  await devices.revoke(winner.id);
   assert.equal((await req('/v1/shares', winner)).status, 401);
   assert.equal((await req('/v1/shares', second)).status, 200);
   assert.ok(!stored!.includes(second.credential));

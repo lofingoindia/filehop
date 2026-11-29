@@ -22,6 +22,7 @@ before(async () => {
   await fs.writeFile(path.join(dir, 'alpha.txt'), body);
   manager = new ShareManager({ sweepMs: 0 });
   share = await manager.add(path.join(dir, 'alpha.txt'));
+  manager.setLinkEnabled(share.id, true);
   server = new FileHopServer(manager, path.join(__dirname, '..', '..', 'src', 'server', 'mobile'));
   const port = await server.listen('127.0.0.1', 0);
   origin = `http://127.0.0.1:${port}`;
@@ -246,6 +247,7 @@ test('a new version mid-download aborts that transfer instead of sending a mixed
   const file = path.join(dir, 'big.bin');
   await fs.writeFile(file, Buffer.alloc(40 * 1024 * 1024, 1));
   const big = await manager.add(file);
+  manager.setLinkEnabled(big.id, true);
   const statuses: string[] = [];
   const onT = (list: { id: string; status: string }[]) => {
     const t = list.find((x) => x.id === 'transfer-big0001');
@@ -293,6 +295,7 @@ test('a browser download URL stays bound to its selected digest on a later range
   const file = path.join(dir, 'browser-version.txt');
   await fs.writeFile(file, 'first');
   const added = await manager.add(file);
+  manager.setLinkEnabled(added.id, true);
   const url = `${origin}/s/${added.id}/${added.token}/file`;
   const selected = `${url}?v=${added.version}&h=${added.hash}&dl=1`;
   const initial = await fetch(selected, { headers: { Range: 'bytes=0-1' } });
@@ -313,6 +316,7 @@ test('an empty text share can be previewed and a filename extension cannot break
   const file = path.join(dir, 'empty.txt');
   await fs.writeFile(file, '');
   const empty = await manager.add(file);
+  manager.setLinkEnabled(empty.id, true);
   const url = `${origin}/s/${empty.id}/${empty.token}/file?v=${empty.version}`;
   const result = await fetch(url, { headers: { Range: 'bytes=0-255' } });
   assert.equal(result.status, 200);
@@ -321,7 +325,34 @@ test('an empty text share can be previewed and a filename extension cannot break
   const unusualPath = path.join(dir, 'unusual.constructor');
   await fs.writeFile(unusualPath, 'example');
   const unusual = await manager.add(unusualPath);
+  manager.setLinkEnabled(unusual.id, true);
   const metadata = await fetch(`${origin}/s/${unusual.id}/${unusual.token}/meta`);
   assert.equal(metadata.status, 200);
   assert.equal((await metadata.json() as { mime: string }).mime, 'application/octet-stream');
+});
+
+test('browser policy invalidates all routes and the live event stream when the audience narrows', async () => {
+  const file = path.join(dir, 'policy.txt');
+  await fs.writeFile(file, 'private file');
+  const added = await manager.add(file);
+  const link = () => `${origin}/s/${added.id}/${added.token}`;
+  const notEnabled = link();
+  assert.equal((await fetch(notEnabled)).status, 404);
+  manager.setAudience(added.id, 'all', []);
+  manager.setLinkEnabled(added.id, true);
+  const old = link();
+  assert.notEqual(old, notEnabled);
+  const events = await fetch(old + '/events');
+  assert.equal(events.status, 200);
+  manager.setAudience(added.id, 'specific', ['a'.repeat(32)]);
+  assert.match(await events.text(), /event: expired/);
+  for (const route of ['', '/meta', '/events', '/file?v=1']) {
+    const response = await fetch(old + route, { headers: { Range: 'bytes=0-', 'If-None-Match': `"${added.hash}"` } });
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get('etag'), null);
+  }
+  assert.equal(added.linkEnabled, false);
+  manager.setLinkEnabled(added.id, true);
+  assert.equal((await fetch(old)).status, 404);
+  assert.equal((await fetch(link() + '/file')).status, 200);
 });

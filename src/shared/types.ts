@@ -1,6 +1,8 @@
 // Types shared by the main process, preload and renderer. Types only: the
 // sandboxed preload cannot load local modules at runtime.
 
+export type ShareAudience = 'only' | 'all' | 'specific';
+
 export type ShareStatus = 'available' | 'missing' | 'paused';
 
 export interface VersionEntry {
@@ -14,6 +16,9 @@ export interface VersionEntry {
 export interface Share {
   id: string;
   token: string;
+  audience: ShareAudience;
+  recipients: string[];
+  linkEnabled: boolean;
   path: string;
   name: string;
   size: number;
@@ -106,6 +111,8 @@ export interface FileHopApi {
   removeShare(id: string): Promise<void>;
   setPaused(id: string, paused: boolean): Promise<void>;
   regenerateToken(id: string): Promise<void>;
+  setAudience(id: string, mode: ShareAudience, recipients: string[]): Promise<void>;
+  setLinkEnabled(id: string, enabled: boolean): Promise<void>;
   showInFolder(id: string): Promise<void>;
   copyLink(id: string): Promise<void>;
   setSettings(patch: Partial<Settings>): Promise<void>;

@@ -1,10 +1,9 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import fs from 'node:fs/promises';
 import os from 'node:os';
 import { generate } from 'selfsigned';
 import type { DeviceView } from '../shared/types';
-import { writeAtomic } from './store';
+import type { PairingStore } from './store';
 
 export const DEVICE_ID = /^[a-f0-9]{32}$/;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
@@ -26,30 +25,6 @@ interface Device {
   pairedAt: number;
   lastSeen: number;
 }
-interface PairingStore {
-  load(): Promise<string | null>;
-  save(value: string): Promise<void>;
-}
-
-export function encryptedPairingStore(
-  file: string, encrypt: (plain: string) => Promise<Buffer>, decrypt: (cipher: Buffer) => Promise<string>,
-): PairingStore {
-  return {
-    async load() {
-      let data: Buffer;
-      try { data = await fs.readFile(file); }
-      catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-        throw err;
-      }
-      return decrypt(Buffer.from(data.toString('ascii'), 'base64'));
-    },
-    async save(value) {
-      await writeAtomic(file, (await encrypt(value)).toString('base64'));
-    },
-  };
-}
-
 export class PairingError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
 }
@@ -70,6 +45,7 @@ export class Devices extends EventEmitter {
   ) {
     super();
     const cert = new crypto.X509Certificate(identity.cert);
+    if (!cert.checkPrivateKey(crypto.createPrivateKey(identity.key))) throw new Error('Invalid desktop identity');
     this.pin = crypto.createHash('sha256').update(cert.publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
   }
 
@@ -99,7 +75,9 @@ export class Devices extends EventEmitter {
       }
       if (devices.size > MAX_DEVICES) throw new Error('Pairing storage exceeds the device limit');
       if (devices.size !== record.devices.length) console.warn('FileHop ignored invalid or ambiguous device records.');
-      return new Devices(store, record.identity, devices, now);
+      const registry = new Devices(store, record.identity, devices, now);
+      await store.finishMigration?.({ schema: 1, identity: registry.identity, devices: [...devices.values()] });
+      return registry;
     }
     const id = crypto.randomBytes(16).toString('hex');
     const name = `filehop-${id}.local`;
@@ -116,6 +94,7 @@ export class Devices extends EventEmitter {
     });
     const registry = new Devices(store, { id, key: pem.private, cert: pem.cert }, new Map(), now);
     await registry.save(registry.devices);
+    await store.finishMigration?.({ schema: 1, identity: registry.identity, devices: [] });
     return registry;
   }
 
@@ -167,6 +146,7 @@ export class Devices extends EventEmitter {
       await this.save(next);
       this.devices = next;
       this.recentlyActive.delete(id);
+      this.emit('removed', id);
       this.emit('revoked', id);
       this.emit('change');
     });

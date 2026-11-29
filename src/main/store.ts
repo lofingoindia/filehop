@@ -1,5 +1,6 @@
-import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import path from 'node:path';
 import type { Settings, Share, VersionEntry } from '../shared/types';
 import { newShareToken } from './shares';
@@ -42,7 +43,7 @@ function readShare(input: unknown): Share | null {
     }
   }
   return {
-    id: s.id, token: s.token, path: s.path,
+    id: s.id, token: s.token, path: s.path, audience: 'only', recipients: [], linkEnabled: s.recovered !== true,
     name: path.basename(s.path), mime: 'application/octet-stream',
     version, hash, size, updatedAt, history,
     status: s.recovered === true || s.status === 'paused' ? 'paused' : 'missing',
@@ -63,9 +64,12 @@ function decode(text: string): { data: StoredData; damaged: boolean } | null {
   if (typeof input?.autoStart === 'boolean') settings.autoStart = input.autoStart;
   if (typeof input?.sharingPaused === 'boolean') settings.sharingPaused = input.sharingPaused;
   const shares = new Map<string, Share>();
+  const seen = new Set<string>();
   for (const item of raw.shares) {
     const share = readShare(item);
-    if (share && !shares.has(share.id)) shares.set(share.id, share);
+    if (share && !seen.has(share.id)) shares.set(share.id, share);
+    else if (share) shares.delete(share.id);
+    if (share) seen.add(share.id);
   }
   return { data: { settings, shares: [...shares.values()] }, damaged: shares.size !== raw.shares.length };
 }
@@ -88,74 +92,253 @@ export function loadData(file: string): StoredData {
     return {
       ...stored.data,
       // Fallback data may contain shares and credentials removed from the primary.
-      shares: stored.data.shares.map((share) => ({ ...share, recovered: true, status: 'paused', token: newShareToken() })),
+      shares: stored.data.shares.map((share) => ({ ...share, recovered: true, status: 'paused', linkEnabled: false, token: newShareToken() })),
     };
   }
   return { settings: { ...DEFAULT_SETTINGS }, shares: [] };
 }
 
-/** Snapshots are serialized at save time. A failed write leaves the newest snapshot queued. */
-export class JsonStore {
-  private pending: string | null = null;
-  private writing: Promise<void> | null = null;
+type Row = Record<string, SQLOutputValue>;
 
-  constructor(private file: string) {}
+export interface PairingState {
+  schema: 1;
+  identity: { id: string; key: string; cert: string };
+  devices: Array<{ id: string; name: string; fingerprint: string; pairedAt: number; lastSeen: number }>;
+}
 
-  save(data: StoredData): Promise<void> {
-    this.pending = JSON.stringify({ schema: SCHEMA, ...data }, null, 2);
-    return this.flush();
-  }
+export interface PairingStore {
+  load(): Promise<string | null>;
+  save(value: string): Promise<void>;
+  finishMigration?(state: PairingState): Promise<void>;
+}
 
-  flush(): Promise<void> {
-    if (!this.writing && this.pending !== null) this.writing = Promise.resolve().then(() => this.drain());
-    return this.writing ?? Promise.resolve();
-  }
+const APPLICATION_ID = 0x46484f50;
+const DATABASE_VERSION = 2;
 
-  private async drain(): Promise<void> {
+function archiveLegacy(files: string[]): void {
+  for (const file of files) {
     try {
-      while (this.pending !== null) {
-        const latest = this.pending;
-        this.pending = null;
-        try {
-          const previous = read(this.file);
-          if (previous !== null) {
-            const decoded = decode(previous);
-            if (!decoded || decoded.damaged) {
-              const recovery = this.file + '.recovery-' + Date.now();
-              await writeAtomic(recovery, previous);
-            } else {
-              await writeAtomic(this.file + '.bak', previous);
-            }
-          }
-          await writeAtomic(this.file, latest);
-        } catch (err) {
-          this.pending ??= latest;
-          throw err;
-        }
-      }
-    } finally {
-      this.writing = null;
+      fsSync.renameSync(file, file + '.pre-sqlite-' + randomUUID());
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
   }
 }
 
-export async function writeAtomic(file: string, text: string): Promise<void> {
-  const tmp = `${file}.tmp`;
-  const handle = await fs.open(tmp, 'w', 0o600);
-  try {
-    await handle.writeFile(text, 'utf8');
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  for (let attempt = 0; ; attempt++) {
+export class DesktopStore {
+  private readonly db: DatabaseSync;
+
+  constructor(file: string, legacyFile: string) {
+    this.db = new DatabaseSync(file, { timeout: 1000, enableForeignKeyConstraints: true });
     try {
-      await fs.rename(tmp, file);
-      return;
+      const version = this.db.prepare('PRAGMA user_version').get()!.user_version;
+      const application = this.db.prepare('PRAGMA application_id').get()!.application_id;
+      if ((application !== APPLICATION_ID && (application !== 0 || version !== 0)) ||
+        typeof version !== 'number' || version < 0 || version > DATABASE_VERSION) {
+        throw new Error('Unsupported FileHop database.');
+      }
+      this.db.exec('PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
+      if (version === 0) this.initialize(loadData(legacyFile));
+      if (version < 2) this.migrateAccess();
+      archiveLegacy([legacyFile, legacyFile + '.tmp', legacyFile + '.bak']);
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (attempt >= 5 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw err;
-      await new Promise((r) => setTimeout(r, 50 * (attempt + 1)));
+      this.db.close();
+      throw err;
     }
   }
+
+  private initialize(data: StoredData): void {
+    this.transaction(() => {
+      this.db.exec(`
+        CREATE TABLE settings (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+          port INTEGER NOT NULL CHECK (port BETWEEN 1024 AND 65535),
+          interface_name TEXT, auto_start INTEGER NOT NULL CHECK (auto_start IN (0, 1)),
+          sharing_paused INTEGER NOT NULL CHECK (sharing_paused IN (0, 1))
+        ) STRICT;
+        CREATE TABLE shares (
+          id TEXT PRIMARY KEY, token TEXT NOT NULL, path TEXT NOT NULL,
+          version INTEGER NOT NULL CHECK (version >= 1), hash TEXT NOT NULL,
+          size INTEGER NOT NULL CHECK (size >= 0), updated_at INTEGER NOT NULL,
+          paused INTEGER NOT NULL CHECK (paused IN (0, 1)),
+          recovered INTEGER NOT NULL CHECK (recovered IN (0, 1))
+        ) STRICT;
+        CREATE TABLE share_versions (
+          share_id TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
+          version INTEGER NOT NULL CHECK (version >= 1), hash TEXT NOT NULL,
+          size INTEGER NOT NULL CHECK (size >= 0), time INTEGER NOT NULL,
+          PRIMARY KEY (share_id, version)
+        ) STRICT;
+        CREATE TABLE desktop_identity (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+          id TEXT NOT NULL, cert TEXT NOT NULL, key_cipher BLOB NOT NULL
+        ) STRICT;
+        CREATE TABLE devices (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, fingerprint TEXT NOT NULL,
+          paired_at INTEGER NOT NULL, last_seen INTEGER NOT NULL
+        ) STRICT;
+      `);
+      this.writeSettings(data.settings);
+      const insert = this.db.prepare('INSERT INTO shares VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      for (const share of data.shares) {
+        insert.run(share.id, share.token, share.path, share.version, share.hash, share.size, share.updatedAt,
+          Number(share.status === 'paused'), Number(share.recovered === true));
+        this.writeVersions(share);
+      }
+      this.db.exec(`PRAGMA application_id=${APPLICATION_ID}; PRAGMA user_version=1;`);
+    });
+  }
+
+  private migrateAccess(): void {
+    this.transaction(() => {
+      this.db.exec(`
+        ALTER TABLE shares ADD COLUMN audience TEXT NOT NULL DEFAULT 'only' CHECK (audience IN ('only', 'all', 'specific'));
+        ALTER TABLE shares ADD COLUMN link_enabled INTEGER NOT NULL DEFAULT 0 CHECK (link_enabled IN (0, 1));
+        ALTER TABLE shares ADD COLUMN legacy_audience INTEGER NOT NULL DEFAULT 0 CHECK (legacy_audience IN (0, 1));
+        UPDATE shares SET link_enabled = 1, legacy_audience = 1 WHERE recovered = 0;
+        CREATE TABLE share_recipients (
+          share_id TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
+          device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+          PRIMARY KEY (share_id, device_id)
+        ) STRICT;
+        CREATE INDEX share_recipients_device ON share_recipients(device_id);
+        PRAGMA user_version=2;
+      `);
+    });
+  }
+
+  load(): StoredData {
+    const settings = this.db.prepare('SELECT * FROM settings WHERE singleton = 1').get();
+    if (!settings) throw new Error('FileHop settings are missing from the database.');
+    const versions = this.db.prepare('SELECT version, hash, size, time FROM share_versions WHERE share_id = ? ORDER BY version DESC');
+    const recipients = this.db.prepare('SELECT device_id FROM share_recipients WHERE share_id = ? ORDER BY device_id');
+    const shares = this.db.prepare('SELECT * FROM shares ORDER BY rowid').all().map((row) =>
+      this.toShare(row, versions.all(row.id), recipients.all(row.id).map((r) => r.device_id as string)));
+    return { settings: {
+      port: settings.port as number, interfaceName: settings.interface_name as string | null,
+      autoStart: settings.auto_start === 1, sharingPaused: settings.sharing_paused === 1,
+    }, shares };
+  }
+
+  private toShare(row: Row, history: Row[], recipients: string[]): Share {
+    const file = row.path as string;
+    return {
+      id: row.id as string, token: row.token as string, path: file, name: path.basename(file),
+      audience: row.audience as Share['audience'], linkEnabled: row.link_enabled === 1, recipients,
+      mime: 'application/octet-stream', version: row.version as number, hash: row.hash as string,
+      size: row.size as number, updatedAt: row.updated_at as number, history: history.map((v) => ({ version: v.version as number, hash: v.hash as string, size: v.size as number, time: v.time as number })),
+      ...(row.recovered === 1 ? { recovered: true } : {}),
+      status: row.paused === 1 || row.recovered === 1 ? 'paused' : 'missing',
+      statSize: -1, statMtimeMs: -1,
+    };
+  }
+
+  saveSettings(settings: Settings): void { this.writeSettings(settings); }
+
+  saveShare(share: Share, kind?: import('./shares').ShareEvent): void {
+    this.transaction(() => {
+      this.writeShare(share);
+      if (kind === 'audience') this.db.prepare('UPDATE shares SET legacy_audience=0 WHERE id=?').run(share.id);
+      if (kind === 'audience' || kind === undefined) {
+        this.db.prepare('DELETE FROM share_recipients WHERE share_id = ?').run(share.id);
+        const grant = this.db.prepare('INSERT INTO share_recipients VALUES (?, ?)');
+        for (const id of share.recipients) grant.run(share.id, id);
+      }
+      if (kind === 'version' || kind === 'added' || kind === undefined) this.writeVersions(share);
+    });
+  }
+
+  removeShare(id: string): void { this.db.prepare('DELETE FROM shares WHERE id = ?').run(id); }
+
+  private writeSettings(settings: Settings): void {
+    this.db.prepare(`
+      INSERT INTO settings VALUES (1, ?, ?, ?, ?)
+      ON CONFLICT(singleton) DO UPDATE SET port=excluded.port, interface_name=excluded.interface_name,
+        auto_start=excluded.auto_start, sharing_paused=excluded.sharing_paused
+    `).run(settings.port, settings.interfaceName, Number(settings.autoStart), Number(settings.sharingPaused));
+  }
+
+  private writeShare(share: Share): void {
+    this.db.prepare(`
+      INSERT INTO shares (id, token, path, version, hash, size, updated_at, paused, recovered, audience, link_enabled)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET token=excluded.token, path=excluded.path, version=excluded.version,
+        hash=excluded.hash, size=excluded.size, updated_at=excluded.updated_at, paused=excluded.paused,
+        recovered=excluded.recovered, audience=excluded.audience, link_enabled=excluded.link_enabled
+    `).run(share.id, share.token, share.path, share.version, share.hash, share.size, share.updatedAt,
+      Number(share.status === 'paused'), Number(share.recovered === true), share.audience, Number(share.linkEnabled));
+  }
+
+  private writeVersions(share: Share): void {
+    this.db.prepare('DELETE FROM share_versions WHERE share_id = ?').run(share.id);
+    const add = this.db.prepare('INSERT OR IGNORE INTO share_versions VALUES (?, ?, ?, ?, ?)');
+    for (const v of share.history) add.run(share.id, v.version, v.hash, v.size, v.time);
+  }
+
+  pairing(
+    legacyFile: string, encrypt: (plain: string) => Promise<Buffer>, decrypt: (cipher: Buffer) => Promise<string>,
+  ): PairingStore {
+    const save = async (state: PairingState) => {
+      const current = this.db.prepare('SELECT id, cert FROM desktop_identity WHERE singleton = 1').get();
+      if (current && (current.id !== state.identity.id || current.cert !== state.identity.cert)) {
+        throw new Error('FileHop desktop identity changed.');
+      }
+      const cipher = current ? null : await encrypt(state.identity.key);
+      this.transaction(() => {
+        if (cipher) this.db.prepare('INSERT INTO desktop_identity VALUES (1, ?, ?, ?)').run(state.identity.id, state.identity.cert, cipher);
+        const incoming = new Set(state.devices.map((device) => device.id));
+        const remove = this.db.prepare('DELETE FROM devices WHERE id = ?');
+        for (const { id } of this.db.prepare('SELECT id FROM devices').all()) {
+          if (!incoming.has(id as string)) remove.run(id);
+        }
+        const put = this.db.prepare(`
+          INSERT INTO devices VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET name=excluded.name, fingerprint=excluded.fingerprint,
+            paired_at=excluded.paired_at, last_seen=excluded.last_seen
+          WHERE (name, fingerprint, paired_at, last_seen) IS NOT
+            (excluded.name, excluded.fingerprint, excluded.paired_at, excluded.last_seen)
+        `);
+        for (const d of state.devices) put.run(d.id, d.name, d.fingerprint, d.pairedAt, d.lastSeen);
+      });
+    };
+    return {
+      load: async () => {
+        const identity = this.db.prepare('SELECT id, cert, key_cipher FROM desktop_identity WHERE singleton = 1').get();
+        if (!identity) {
+          const previous = read(legacyFile);
+          return previous === null ? null : decrypt(Buffer.from(previous, 'base64'));
+        }
+        const key = await decrypt(Buffer.from(identity.key_cipher as Uint8Array));
+        const devices = this.db.prepare('SELECT id, name, fingerprint, paired_at AS pairedAt, last_seen AS lastSeen FROM devices ORDER BY rowid').all();
+        return JSON.stringify({ schema: 1, identity: { id: identity.id, cert: identity.cert, key }, devices });
+      },
+      save: (value) => save(JSON.parse(value) as PairingState),
+      finishMigration: async (state) => {
+        if (!this.db.prepare('SELECT 1 FROM desktop_identity').get()) await save(state);
+        this.transaction(() => {
+          this.db.exec(`
+            INSERT INTO share_recipients SELECT shares.id, devices.id FROM shares CROSS JOIN devices WHERE legacy_audience = 1;
+            UPDATE shares SET legacy_audience = 0, audience = CASE
+              WHEN EXISTS (SELECT 1 FROM share_recipients WHERE share_id = shares.id) THEN 'specific' ELSE 'only' END
+            WHERE legacy_audience = 1;
+          `);
+        });
+        archiveLegacy([legacyFile, legacyFile + '.tmp', legacyFile + '.bak']);
+      },
+    };
+  }
+
+  private transaction<T>(write: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = write();
+      this.db.exec('COMMIT');
+      return value;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  close(): void { this.db.close(); }
 }

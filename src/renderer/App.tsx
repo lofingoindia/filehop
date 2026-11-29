@@ -136,9 +136,9 @@ export function App() {
               </button>
             </header>
             <ShareList shares={shares} selected={selected} flashing={flashing} transfers={transfers} onSelect={setSelected} />
-            <button className="btn small devices-button" onClick={() => showDevices(true)}>Connected devices</button>
+            <button className="btn small devices-button" onClick={() => showDevices(true)}>Paired devices</button>
             <button className="btn small devices-button" onClick={() => showSettings(true)}>Settings</button>
-            <p className="drop-hint">Drop files anywhere to share them</p>
+            <p className="drop-hint">Drop files anywhere to add them</p>
             <NetworkFooter state={state} onHelp={() => setHelp(true)} />
           </aside>
           <main className="main">
@@ -159,6 +159,7 @@ export function App() {
               <ShareDetail
                 key={current.id}
                 share={current}
+                devices={state.devices}
                 network={state.network}
                 transfers={transfers}
                 flash={flashing.has(current.id)}
@@ -175,7 +176,7 @@ export function App() {
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-overlay-inner">
             <Icon name="upload" size={32} />
-            <span>Drop to share</span>
+            <span>Drop to add</span>
           </div>
         </div>
       )}
@@ -296,17 +297,16 @@ function EmptyState({ state, onDevices, onSettings }: { state: AppState; onDevic
         <span className="dropzone-icon">
           <Icon name="upload" size={30} />
         </span>
-        <span className="dropzone-title">Drop a file here to share it</span>
+        <span className="dropzone-title">Drop a file here to add it</span>
         <span className="dropzone-text">
-          FileHop shows a QR code that opens the file in your phone’s browser over your Wi-Fi, and keeps it up to date
-          every time you save.
+          Files start private. Choose paired devices or enable a browser link after adding a file.
         </span>
         <span className="btn primary">
           <Icon name="plus" size={16} /> Choose a file
         </span>
       </button>
       <div className="empty-actions">
-        <button className="btn" onClick={onDevices}>Connected devices</button>
+        <button className="btn" onClick={onDevices}>Paired devices</button>
         <button className="btn" onClick={onSettings}>Settings</button>
       </div>
       <p className="empty-note">

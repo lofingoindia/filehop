@@ -18,6 +18,7 @@ async function main() {
   const large = path.join(base, 'Interrupted.bin');
   await fs.writeFile(large, Buffer.alloc(4 * 1024 * 1024, 19));
   const resumable = await second.manager.add(large);
+  second.manager.setAudience(resumable.id, 'all', []);
   let disconnect = true;
   let resumed = false;
   let holdNext = false;
@@ -113,6 +114,8 @@ async function desktop(name, dir) {
   const file = path.join(dir, name);
   await fs.writeFile(file, 'a verified FileHop download\n');
   const share = await manager.add(file);
+  manager.setAudience(share.id, 'all', []);
+  manager.setLinkEnabled(share.id, true);
   const port = await api.listen('127.0.0.1', 0, false);
   const legacyPort = await browser.listen('127.0.0.1', 0);
   return { devices, manager, browser, api, share, file, port, legacyPort };

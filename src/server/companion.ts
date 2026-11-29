@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { getResponder } from '@homebridge/ciao';
 import { Devices, PairingError } from '../main/devices';
-import type { ShareManager } from '../main/shares';
+import { canReadShare, type ShareManager } from '../main/shares';
 import type { FileHopServer } from './server';
 
 const PAGE_SIZE = 100;
@@ -127,7 +127,7 @@ export class CompanionServer {
       const page = Number(url.searchParams.get('page') ?? '0');
       if (!Number.isSafeInteger(page) || page < 0 || page > 10000) return json(res, 400, { error: 'invalid-page' });
       const start = page * PAGE_SIZE;
-      const all = this.manager.list().filter((share) => !share.recovered);
+      const all = this.manager.list().filter((share) => canReadShare(share, device.id));
       return json(res, 200, {
         files: all.slice(start, start + PAGE_SIZE).map((s) => this.shares.describe(s)),
         next: start + PAGE_SIZE < all.length ? page + 1 : null,
@@ -135,11 +135,11 @@ export class CompanionServer {
     }
     const id = /^\/v1\/shares\/([A-Za-z0-9_-]{12})(\/file)?$/.exec(url.pathname);
     const share = id ? this.manager.get(id[1]) : undefined;
-    if (!share || share.recovered) return json(res, 404, { error: 'share-unavailable' });
+    if (!share || !canReadShare(share, device.id)) return json(res, 404, { error: 'share-unavailable' });
     if (!id![2]) return json(res, 200, this.shares.describe(share));
     if (!url.searchParams.has('v') && !req.headers['if-match']) return json(res, 428, { error: 'version-required' });
     this.reads.set(res, device.id);
-    try { await this.shares.file(req, res, share, url.searchParams, device.current, '', device.id); }
+    try { await this.shares.file(req, res, share, url.searchParams, () => device.current() && canReadShare(share, device.id), '', device.id); }
     finally { this.reads.delete(res); }
   }
 

@@ -3,19 +3,25 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { Share } from '../shared/types';
+import type { Share, ShareAudience } from '../shared/types';
 import { mimeFor } from './mime';
 
 const HISTORY_LIMIT = 10;
 const CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin';
 
-export type ShareEvent = 'version' | 'status' | 'token' | 'removed' | 'added' | 'meta';
+export type ShareEvent = 'version' | 'status' | 'token' | 'removed' | 'added' | 'meta' | 'audience';
+
+export function canReadShare(share: Share, deviceId: string): boolean {
+  return !share.recovered && (share.audience === 'all' ||
+    (share.audience === 'specific' && share.recipients.includes(deviceId)));
+}
 
 export interface ShareManagerOptions {
   debounceMs?: number;
   stableIntervalMs?: number;
   /** Safety-net stat sweep for events fs.watch can miss (network drives, sleep/resume). 0 disables. */
   sweepMs?: number;
+  persist?: (share: Share, kind: ShareEvent) => void;
 }
 
 function newId(): string {
@@ -72,7 +78,7 @@ interface CheckState {
 
 /**
  * Owns all shares: content hashing, version bumps and file watching.
- * Emits 'update' (share: Share, kind: ShareEvent) and 'persist' on every durable change.
+ * Publishes 'update' after any durable change commits.
  */
 export class ShareManager extends EventEmitter {
   private shares = new Map<string, Share>();
@@ -84,7 +90,7 @@ export class ShareManager extends EventEmitter {
   private debounceMs: number;
   private stableIntervalMs: number;
 
-  constructor(opts: ShareManagerOptions = {}) {
+  constructor(private readonly opts: ShareManagerOptions = {}) {
     super();
     this.debounceMs = opts.debounceMs ?? 700;
     this.stableIntervalMs = opts.stableIntervalMs ?? 250;
@@ -139,6 +145,7 @@ export class ShareManager extends EventEmitter {
     const share: Share = {
       id: newId(),
       token: newShareToken(),
+      audience: 'only', recipients: [], linkEnabled: false,
       path: abs,
       name: path.basename(abs),
       size: after.size,
@@ -150,6 +157,7 @@ export class ShareManager extends EventEmitter {
       history: [{ version: 1, hash, size: after.size, time: now }],
       ...snapshot(after),
     };
+    this.opts.persist?.(share, 'added');
     this.shares.set(share.id, share);
     this.watchDir(path.dirname(abs));
     this.changed(share, 'added');
@@ -159,6 +167,7 @@ export class ShareManager extends EventEmitter {
   remove(id: string): void {
     const share = this.shares.get(id);
     if (!share) return;
+    this.opts.persist?.(share, 'removed');
     this.shares.delete(id);
     const c = this.checks.get(id);
     if (c?.timer) clearTimeout(c.timer);
@@ -171,23 +180,43 @@ export class ShareManager extends EventEmitter {
   setPaused(id: string, paused: boolean): void {
     const share = this.shares.get(id);
     if (!share || (share.status === 'paused') === paused) return;
-    if (paused) {
-      share.status = 'paused';
-      this.changed(share, 'status');
-    } else {
-      // Status is settled by a fresh check: available or missing.
-      delete share.recovered;
-      share.status = 'available';
-      this.changed(share, 'status');
-      this.schedule(id, 0);
-    }
+    this.apply(share, { status: paused ? 'paused' : 'available', recovered: undefined }, 'status');
+    if (!paused) this.schedule(id, 0);
   }
 
   regenerateToken(id: string): void {
     const share = this.shares.get(id);
     if (!share) return;
-    share.token = newShareToken();
-    this.changed(share, 'token');
+    this.apply(share, { token: newShareToken() }, 'token');
+  }
+
+  setAudience(id: string, audience: ShareAudience, selected: string[]): void {
+    const share = this.shares.get(id);
+    if (!share || share.recovered) throw new Error('Resume the recovered file before choosing access.');
+    const recipients = audience === 'specific' ? [...new Set(selected)].sort() : [];
+    if (share.audience === audience && share.recipients.length === recipients.length &&
+      share.recipients.every((id, i) => recipients[i] === id)) return;
+    const narrower = (share.audience === 'all' && audience !== 'all') ||
+      (share.audience === 'specific' && audience !== 'all' && share.recipients.some((id) => !recipients.includes(id)));
+    this.apply(share, {
+      audience, recipients,
+      ...(narrower && share.linkEnabled ? { linkEnabled: false, token: newShareToken() } : {}),
+    }, 'audience');
+  }
+
+  setLinkEnabled(id: string, enabled: boolean): void {
+    const share = this.shares.get(id);
+    if (!share || share.recovered) throw new Error('Resume the recovered file before enabling a link.');
+    if (enabled !== share.linkEnabled) this.apply(share, { linkEnabled: enabled, token: newShareToken() }, 'token');
+  }
+
+  /** The database has already erased this device's grants in the revocation transaction. */
+  forgetDevice(id: string): void {
+    for (const share of this.shares.values()) {
+      if (!share.recipients.includes(id)) continue;
+      share.recipients = share.recipients.filter((recipient) => recipient !== id);
+      this.changed(share, 'audience');
+    }
   }
 
   /** Debounced content check for one share. */
@@ -252,8 +281,7 @@ export class ShareManager extends EventEmitter {
     if (this.shares.get(share.id) !== share) return;
     if (!prev) {
       if (share.status === 'available') {
-        share.status = 'missing';
-        this.changed(share, 'status');
+        this.apply(share, { status: 'missing' }, 'status');
       }
       return;
     }
@@ -266,26 +294,25 @@ export class ShareManager extends EventEmitter {
     const { hash, after } = hashed;
     const wasMissing = share.status === 'missing';
     const statChanged = !matchesSnapshot(share, after);
-    Object.assign(share, snapshot(after));
-    if (wasMissing) share.status = 'available';
+    const scanned = { ...snapshot(after), status: wasMissing ? 'available' as const : share.status };
     if (hash !== share.hash) {
       const now = Date.now();
-      share.version += 1;
-      share.hash = hash;
-      share.size = after.size;
-      share.updatedAt = now;
-      share.history = [{ version: share.version, hash, size: after.size, time: now }, ...share.history].slice(0, HISTORY_LIMIT);
-      this.changed(share, 'version');
-    } else if (wasMissing) {
-      this.changed(share, 'status');
-    } else if (statChanged) {
-      this.changed(share, 'meta'); // touched but identical: no new version
+      const version = share.version + 1;
+      this.apply(share, { ...scanned, version, hash, size: after.size, updatedAt: now,
+        history: [{ version, hash, size: after.size, time: now }, ...share.history].slice(0, HISTORY_LIMIT) }, 'version');
+    } else if (wasMissing || statChanged) {
+      this.apply(share, scanned, wasMissing ? 'status' : 'meta');
     }
+  }
+
+  private apply(share: Share, changes: Partial<Share>, kind: ShareEvent): void {
+    this.opts.persist?.({ ...share, ...changes }, kind);
+    Object.assign(share, changes);
+    this.changed(share, kind);
   }
 
   private changed(share: Share, kind: ShareEvent): void {
     this.emit('update', share, kind);
-    this.emit('persist');
   }
 
   /** Watches a directory, not the file: atomic saves replace the file and would orphan a file watcher. */

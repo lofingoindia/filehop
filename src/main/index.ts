@@ -22,12 +22,12 @@ import {
 } from 'electron';
 import QRCode from 'qrcode';
 import type { AppState, DesktopPanel, NetworkState, Settings, Share, ShareView, Transfer } from '../shared/types';
-import { JsonStore, loadData } from './store';
+import { DesktopStore } from './store';
 import { ShareManager } from './shares';
 import { listInterfaces, pickInterface } from './network';
 import { FileHopServer } from '../server/server';
 import { CompanionServer } from '../server/companion';
-import { DEVICE_ID, Devices, encryptedPairingStore } from './devices';
+import { DEVICE_ID, Devices } from './devices';
 import { readShellRequest, removeOldShellRequests, shellRequestId } from './shell';
 
 const APP_HOST = 'filehop';
@@ -42,20 +42,27 @@ if (!app.requestSingleInstanceLock({ shellRequest: initialShellRequest })) {
 }
 
 function main(): void {
-  const dataFile = path.join(app.getPath('userData'), 'filehop.json');
-  let data: ReturnType<typeof loadData>;
+  const profile = app.getPath('userData');
+  let store: DesktopStore | undefined;
+  let data: ReturnType<DesktopStore['load']>;
   try {
-    data = loadData(dataFile);
+    fs.mkdirSync(profile, { recursive: true });
+    store = new DesktopStore(path.join(profile, 'filehop.sqlite'), path.join(profile, 'filehop.json'));
+    data = store.load();
   } catch (err) {
+    store?.close();
     app.whenReady().then(() => {
-      dialog.showErrorBox('FileHop could not load its settings', (err as Error).message);
+      dialog.showErrorBox('FileHop could not open its database', (err as Error).message);
       app.quit();
     });
     return;
   }
+  const database = store;
   let settings: Settings = data.settings;
-  const store = new JsonStore(dataFile);
-  const manager = new ShareManager();
+  const manager = new ShareManager({ persist(share, kind) {
+    if (kind === 'removed') database.removeShare(share.id);
+    else if (kind !== 'meta') database.saveShare(share, kind);
+  } });
   const server = new FileHopServer(manager, path.join(app.getAppPath(), 'src', 'server', 'mobile'));
   server.setPaused(settings.sharingPaused);
   let companion: CompanionServer | null = null;
@@ -72,9 +79,7 @@ function main(): void {
   const importingShellRequests = new Set<string>();
   const qrCache = new Map<string, string>();
 
-  const persist = () => store.save({ settings, shares: manager.list() });
   const logFailure = (error: unknown) => console.error('FileHop background operation failed:', error);
-  manager.on('persist', () => void persist().catch(logFailure));
   manager.on('update', pushState);
 
 
@@ -127,7 +132,6 @@ function main(): void {
   let lastInterfaces = '';
   let lastReachable = '';
   const interfaceTimer = setInterval(() => {
-    void store.flush().catch(logFailure);
     const now = JSON.stringify(listInterfaces());
     if (now !== lastInterfaces || (network.error !== null && network.error !== 'not-connected')) {
       lastInterfaces = now;
@@ -145,7 +149,7 @@ function main(): void {
 
   // ---- state for the renderer ------------------------------------------------------------------
   function shareUrl(s: Share): string | null {
-    if (!network.active || !network.port) return null;
+    if (!s.linkEnabled || s.recovered || !network.active || !network.port) return null;
     return `http://${network.active.address}:${network.port}/s/${s.id}/${s.token}`;
   }
 
@@ -259,6 +263,18 @@ function main(): void {
   handle('shares:remove', (id: unknown) => manager.remove(shareArg(id).id));
   handle('shares:pause', (id: unknown, paused: unknown) => manager.setPaused(shareArg(id).id, paused === true));
   handle('shares:regenerate', (id: unknown) => manager.regenerateToken(shareArg(id).id));
+  handle('shares:audience', (id: unknown, audience: unknown, recipients: unknown) => {
+    if (audience !== 'only' && audience !== 'all' && audience !== 'specific') throw new Error('Invalid audience');
+    const paired = new Set(companion?.registry.list(false).map((device) => device.id));
+    if (!Array.isArray(recipients) || recipients.length > 64 || !recipients.every((id) => paired.has(id))) {
+      throw new Error('Choose directly paired devices.');
+    }
+    manager.setAudience(shareArg(id).id, audience, recipients);
+  });
+  handle('shares:link', (id: unknown, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') throw new Error('Invalid link setting');
+    manager.setLinkEnabled(shareArg(id).id, enabled);
+  });
   handle('shares:reveal', (id: unknown) => shell.showItemInFolder(shareArg(id).path));
   handle('shares:copy', (id: unknown) => {
     const url = shareUrl(shareArg(id));
@@ -295,17 +311,12 @@ function main(): void {
       next.sharingPaused = p.sharingPaused;
     }
     const reconfigure = next.interfaceName !== settings.interfaceName || next.port !== settings.port;
+    database.saveSettings(next);
     settings = next;
     server.setPaused(next.sharingPaused);
     pushState();
-    const saved = persist().catch((err: unknown) => {
-      logFailure(err);
-      throw new Error('The settings are active. FileHop could not save them and will retry.');
-    });
     if (p.autoStart !== undefined) reconcileAutoStart(true);
-    const [disk, listener] = await Promise.allSettled([saved, reconfigure ? rebind(true) : undefined]);
-    if (listener.status === 'rejected') throw listener.reason;
-    if (disk.status === 'rejected') throw disk.reason;
+    if (reconfigure) await rebind(true);
   });
 
   // ---- Windows tray and login registration -----------------------------------------------------
@@ -339,10 +350,16 @@ function main(): void {
       { label: `View sharing status (${status})`, click: () => showWindow('sharing') },
       { label: 'Connected devices', click: () => showWindow('devices') },
       { label: settings.sharingPaused ? 'Resume sharing' : 'Pause sharing', click: () => {
-        settings = { ...settings, sharingPaused: !settings.sharingPaused };
-        server.setPaused(settings.sharingPaused);
-        void persist().catch(logFailure);
-        pushState();
+        const next = { ...settings, sharingPaused: !settings.sharingPaused };
+        try {
+          database.saveSettings(next);
+          settings = next;
+          server.setPaused(next.sharingPaused);
+          pushState();
+        } catch (err) {
+          logFailure(err);
+          dialog.showErrorBox('FileHop could not save sharing settings', (err as Error).message);
+        }
       } },
       { label: 'Settings', click: () => showWindow('settings') },
       { type: 'separator' },
@@ -390,7 +407,6 @@ function main(): void {
       companion?.registry.cancelInvite();
       win?.hide();
     });
-    win.on('query-session-end', () => void persist().catch(logFailure));
     win.on('closed', () => (win = null));
     void win.loadURL(`app://${APP_HOST}/index.html`).catch(logFailure);
   }
@@ -446,21 +462,22 @@ function main(): void {
     session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
     if (app.isPackaged && process.platform !== 'darwin') Menu.setApplicationMenu(null);
-    manager.load(data.shares);
     try {
       if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error('Windows secure storage is unavailable.');
-      const registry = await Devices.open(encryptedPairingStore(
-        path.join(app.getPath('userData'), 'filehop-devices'),
+      const registry = await Devices.open(database.pairing(
+        path.join(profile, 'filehop-devices'),
         (plain) => safeStorage.encryptStringAsync(plain),
         async (cipher) => (await safeStorage.decryptStringAsync(cipher)).result,
       ));
       companion = new CompanionServer(registry, manager, server, logFailure);
       registry.on('change', pushState);
+      registry.on('removed', (id: string) => manager.forgetDevice(id));
     } catch (err) {
       pairingError = 'FileHop could not open its secure pairing storage.';
       logFailure(err);
     }
     if (quitting) return;
+    manager.load(database.load().shares);
     if (process.platform === 'win32') {
       app.setAppUserModelId('app.filehop.desktop');
       const icon = nativeImage.createFromBuffer(fs.readFileSync(path.join(app.getAppPath(), 'assets', 'filehop.png')));
@@ -504,7 +521,7 @@ function main(): void {
     tray?.destroy();
     tray = null;
     Promise.allSettled([manager.close(), binding.finally(() => Promise.allSettled([server.close(), companion?.stop(), companion?.registry.flush()]))])
-      .then(() => persist()).catch(logFailure).finally(() => {
+      .then(() => database.close()).catch(logFailure).finally(() => {
         shutdownReady = true;
         app.quit();
       });

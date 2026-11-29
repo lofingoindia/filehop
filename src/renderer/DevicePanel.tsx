@@ -37,7 +37,7 @@ export function DevicePanel({ state, onClose }: { state: AppState; onClose: () =
   return (
     <dialog className="dialog device-panel" ref={dialog} onCancel={(event) => { event.preventDefault(); close(); }}>
       <div className="dialog-head"><h2>Connected devices</h2><button className="btn small" onClick={close}>Close</button></div>
-      <p>Paired phones can browse and download files you’ve added to FileHop.</p>
+      <p>Paired devices can browse and download files you grant them access to.</p>
       <button className="btn primary" disabled={!state.pairingAvailable || busy} onClick={() => void generate()}>
         {invite ? 'Generate new code' : 'Pair a phone'}
       </button>
@@ -62,6 +62,25 @@ export function DevicePanel({ state, onClose }: { state: AppState; onClose: () =
               <div>{device.platform} · {device.reachable ? 'Active recently' : 'Offline'}</div>
               <small>Paired {new Date(device.pairedAt).toLocaleString()} · Last seen {new Date(device.lastSeen).toLocaleString()}</small>
             </div>
+            <details>
+              <summary>File access</summary>
+              {state.shares.filter((share) => !share.recovered).map((share) => {
+                const allowed = share.audience === 'all' || share.recipients.includes(device.id);
+                return (
+                  <label className="setting-row" key={share.id}>
+                    <input type="checkbox" checked={allowed} onChange={() => {
+                      const current = share.audience === 'all' ? state.devices.map((d) => d.id) : share.recipients;
+                      const updated = allowed ? current.filter((id) => id !== device.id) : [...current, device.id];
+                      void window.filehop.setAudience(share.id, updated.length ? 'specific' : 'only', updated)
+                        .catch((err: Error) => setError(err.message));
+                    }} />
+                    {share.name}{share.audience === 'all' ? ' · All paired devices' : ''}
+                  </label>
+                );
+              })}
+              {!state.shares.some((share) => !share.recovered) && <p>No files available to grant.</p>}
+              <p>Removing access from an all-devices file limits it to the remaining paired devices. Restricting access disables its existing browser link.</p>
+            </details>
             <button className="btn small" onClick={() => setRevoke(device)}>Revoke</button>
           </li>
         ))}

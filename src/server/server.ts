@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Share, Transfer } from '../shared/types';
-import { matchesSnapshot, sameStat, type ShareEvent, type ShareManager } from '../main/shares';
+import { canReadShare, matchesSnapshot, sameStat, type ShareEvent, type ShareManager } from '../main/shares';
 import { previewKind } from '../main/mime';
 
 const PAGE_CSP =
@@ -138,7 +138,7 @@ export class FileHopServer extends EventEmitter {
   readonly http: http.Server;
   private sse = new Set<SseClient>();
   private active = new Map<string, ActiveTransfer>();
-  private streams = new Map<http.ServerResponse, { id: string; legacy: boolean }>();
+  private streams = new Map<http.ServerResponse, { id: string; legacy: boolean; token: string; deviceId?: string }>();
   private recent: ActiveTransfer[] = [];
   private assets: Record<string, { type: string; body: Buffer }>;
   private heartbeat: NodeJS.Timeout;
@@ -253,12 +253,12 @@ export class FileHopServer extends EventEmitter {
     if (parts[1] !== 's' || parts.length < 4 || parts.length > 5) return this.text(res, 404, 'Not found.');
     const [, , id, token, action = ''] = parts;
     const share = this.manager.get(id);
-    const valid = tokenMatches(share?.token ?? 'no-such-share', token) && !!share;
+    const valid = tokenMatches(share?.token ?? 'no-such-share', token) && !!share?.linkEnabled && !share.recovered;
 
     if (action === '') return this.page(req, res, valid);
     if (!valid) return this.json(res, 404, { error: 'expired' });
     if (action === 'meta') return this.json(res, 200, this.meta(share));
-    if (action === 'file') return this.file(req, res, share, url.searchParams);
+    if (action === 'file') return this.file(req, res, share, url.searchParams, () => share.linkEnabled && share.token === token, token);
     if (action === 'events' && req.method === 'GET') return this.events(req, res, share, token, url.searchParams.get('c') ?? '');
     return this.json(res, 404, { error: 'expired' });
   }
@@ -291,6 +291,7 @@ export class FileHopServer extends EventEmitter {
   }
 
   async file(req: http.IncomingMessage, res: http.ServerResponse, share: Share, q: URLSearchParams, authorized = () => true, legacyToken = share.token, deviceId?: string): Promise<void> {
+    if (!authorized()) return this.json(res, 404, { error: 'share-unavailable' });
     if (this.paused || share.status === 'paused') return this.text(res, 403, 'Sharing is paused on the computer.');
     if (share.status === 'missing') return this.text(res, 503, 'The file is not available on the computer right now.', 5);
 
@@ -298,6 +299,7 @@ export class FileHopServer extends EventEmitter {
     try {
       handle = await fsp.open(share.path, 'r');
     } catch {
+      if (!authorized()) return this.json(res, 404, { error: 'share-unavailable' });
       this.manager.schedule(share.id, 0);
       return this.text(res, 503, 'The file is not available on the computer right now.', 5);
     }
@@ -305,7 +307,7 @@ export class FileHopServer extends EventEmitter {
       const st = await handle.stat();
       // Edited since we last hashed it: our ETag would lie. Ask the client to retry once re-hashed.
       if (res.destroyed) return;
-      if (!authorized()) return this.text(res, 401, 'Device authorization ended.');
+      if (!authorized()) return this.json(res, 404, { error: 'share-unavailable' });
       if (this.manager.get(share.id) !== share || (legacyToken && legacyToken !== share.token)) {
         return this.json(res, 404, { error: 'expired' });
       }
@@ -331,7 +333,7 @@ export class FileHopServer extends EventEmitter {
         'Content-Disposition': contentDisposition(kind && q.get('dl') !== '1' ? 'inline' : 'attachment', share.name),
         'Accept-Ranges': 'bytes',
         ETag: etag,
-        'Cache-Control': legacyToken ? 'no-cache' : 'no-store',
+        'Cache-Control': 'no-store',
       };
       if (share.mime !== 'application/pdf') headers['Content-Security-Policy'] = FILE_CSP;
 
@@ -364,7 +366,7 @@ export class FileHopServer extends EventEmitter {
         if (tracked) this.endStream(tracked, stream, true);
         return;
       }
-      this.streams.set(res, { id: share.id, legacy: !!legacyToken });
+      this.streams.set(res, { id: share.id, legacy: !!legacyToken, token: legacyToken, deviceId });
 
       // Counts bytes for progress, and refuses to complete a body if the file changed while
       // streaming (an in-place rewrite truncates it, which would otherwise look like a short EOF).
@@ -513,17 +515,22 @@ export class FileHopServer extends EventEmitter {
   }
 
   private onShareUpdate(share: Share, kind: ShareEvent): void {
-    const revoked = kind === 'token' || kind === 'removed';
+    const revoked = kind === 'token' || kind === 'removed' || !share.linkEnabled;
     // Stop any download that would now be stale, revoked, paused or missing.
     if (kind !== 'meta' && kind !== 'added') {
       for (const a of [...this.active.values()]) {
         if (a.t.shareId !== share.id) continue;
-        if (kind === 'removed' || (kind === 'token' && a.legacy) || share.status !== 'available' || a.t.version !== share.version) this.finish(a, 'aborted', true);
+        if (kind === 'removed' || (a.legacy && revoked) ||
+          (kind === 'audience' && !a.legacy && !canReadShare(share, a.clientId)) || share.status !== 'available' || a.t.version !== share.version) this.finish(a, 'aborted', true);
       }
     }
-    if (kind === 'removed' || kind === 'version' || (kind === 'status' && share.status !== 'available') || kind === 'token') {
+    if (kind === 'removed' || kind === 'version' || (kind === 'status' && share.status !== 'available') || kind === 'token' || kind === 'audience') {
       for (const [res, stream] of this.streams) {
-        if (stream.id === share.id && (kind !== 'token' || stream.legacy)) res.destroy();
+        if (stream.id !== share.id) continue;
+        if (kind === 'audience') {
+          if (stream.legacy ? !share.linkEnabled || stream.token !== share.token :
+            !stream.deviceId || !canReadShare(share, stream.deviceId)) res.destroy();
+        } else if (kind !== 'token' || stream.legacy) res.destroy();
       }
     }
     for (const c of [...this.sse]) {
