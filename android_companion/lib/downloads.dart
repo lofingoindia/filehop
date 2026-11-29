@@ -133,10 +133,6 @@ class _DownloadsScreenState extends State<DownloadsScreen>
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
-          const ScreenHeader(
-            'Downloads',
-            subtitle: 'Completed files are saved in Downloads / FileHop.',
-          ),
           if (loading)
             const Padding(
               padding: EdgeInsets.only(bottom: 12),

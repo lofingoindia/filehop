@@ -7,11 +7,13 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'computer_picker.dart';
+import 'demo.dart';
 import 'downloads.dart';
 import 'protocol.dart';
 import 'widgets.dart';
 
-void main() => runApp(const FileHopApp());
+void main() =>
+    runApp(FileHopApp(api: demoMode ? DemoFileHop() : const FileHop()));
 
 class FileHopApp extends StatelessWidget {
   const FileHopApp({super.key, this.api = const FileHop()});
@@ -342,7 +344,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 onAddress: () => unawaited(updateAddress(computer)),
                 onRemove: () => unawaited(remove(computer)),
               )
+            : tab == 1
+            ? const PageTitle(
+                'Downloads',
+                'Saved in Downloads / FileHop on this phone',
+              )
+            : tab == 2
+            ? const PageTitle(
+                'Settings',
+                'Privacy and permissions for this phone',
+              )
             : const Text('FileHop'),
+        toolbarHeight: tab == 0 && computer != null ? 64 : 72,
         actions: [
           if (onFiles) ...[
             IconButton(
@@ -821,7 +834,13 @@ class _FileScreenState extends State<FileScreen> {
                 Navigator.of(context).push<void>(
                   MaterialPageRoute(
                     builder: (_) => Scaffold(
-                      appBar: AppBar(title: const Text('FileHop')),
+                      appBar: AppBar(
+                        toolbarHeight: 72,
+                        title: const PageTitle(
+                          'Downloads',
+                          'Saved in Downloads / FileHop on this phone',
+                        ),
+                      ),
                       body: DownloadsScreen(api: widget.api),
                     ),
                   ),
@@ -1007,10 +1026,6 @@ class SettingsScreen extends StatelessWidget {
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
     children: [
-      const ScreenHeader(
-        'Settings',
-        subtitle: 'Privacy and permissions for this phone.',
-      ),
       Card(
         child: Padding(
           padding: const EdgeInsets.all(16),

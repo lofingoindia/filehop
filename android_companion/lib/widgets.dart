@@ -337,3 +337,41 @@ IconData fileIcon(String category) => switch (category) {
   'Media' => Icons.play_circle_outline,
   _ => Icons.insert_drive_file_outlined,
 };
+
+/// App-bar title: the page name with a one-line description under it.
+class PageTitle extends StatelessWidget {
+  const PageTitle(this.title, this.subtitle, {super.key});
+  final String title, subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          title,
+          style: const TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.4,
+            height: 1.15,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          subtitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w400,
+            height: 1.2,
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+  }
+}
