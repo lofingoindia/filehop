@@ -375,3 +375,196 @@ class PageTitle extends StatelessWidget {
     );
   }
 }
+
+/// Sweeps a soft highlight across its (solid-coloured) children. Every
+/// instance reads the same clock, so all skeletons on a screen pulse together.
+class Shimmer extends StatefulWidget {
+  const Shimmer({super.key, required this.child});
+  final Widget child;
+
+  @override
+  State<Shimmer> createState() => _ShimmerState();
+}
+
+class _ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1500),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final base = scheme.onSurface.withValues(alpha: 0.08);
+    final glow = scheme.onSurface.withValues(alpha: 0.16);
+    if (MediaQuery.of(context).disableAnimations) {
+      return ColorFiltered(
+        colorFilter: ColorFilter.mode(base, BlendMode.srcATop),
+        child: widget.child,
+      );
+    }
+    return AnimatedBuilder(
+      animation: _controller,
+      child: widget.child,
+      builder: (context, child) {
+        final t = (DateTime.now().millisecondsSinceEpoch % 1500) / 1500;
+        return ShaderMask(
+          blendMode: BlendMode.srcATop,
+          shaderCallback: (bounds) => LinearGradient(
+            colors: [base, glow, base],
+            stops: const [0.3, 0.5, 0.7],
+            begin: const Alignment(-1, -0.3),
+            end: const Alignment(1, 0.3),
+            transform: _Slide(t * 2 - 1),
+          ).createShader(bounds),
+          child: child,
+        );
+      },
+    );
+  }
+}
+
+class _Slide extends GradientTransform {
+  const _Slide(this.percent);
+  final double percent;
+
+  @override
+  Matrix4? transform(Rect bounds, {TextDirection? textDirection}) =>
+      Matrix4.translationValues(bounds.width * percent, 0, 0);
+}
+
+/// A solid placeholder block; always place inside a [Shimmer].
+class Bone extends StatelessWidget {
+  const Bone({super.key, this.width, this.height = 14, this.radius = 8});
+  final double? width;
+  final double height, radius;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: width,
+    height: height,
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(radius),
+    ),
+  );
+}
+
+/// Placeholder card matching a computer / file / download row.
+class SkeletonCard extends StatelessWidget {
+  const SkeletonCard({super.key, this.download = false});
+  final bool download;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    child: Shimmer(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Bone(width: 44, height: 44, radius: 13),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Bone(width: 160, height: 15),
+                  const SizedBox(height: 8),
+                  const Bone(width: 100, height: 11),
+                  if (download) ...[
+                    const SizedBox(height: 12),
+                    const Bone(width: 84, height: 22, radius: 99),
+                    const SizedBox(height: 12),
+                    const Bone(height: 6, radius: 99),
+                    const SizedBox(height: 10),
+                    const Bone(width: 130, height: 11),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// A stack of [SkeletonCard]s shown while a list loads.
+class SkeletonList extends StatelessWidget {
+  const SkeletonList({super.key, this.count = 5, this.download = false});
+  final int count;
+  final bool download;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'Loading',
+    child: Column(
+      children: [
+        for (var i = 0; i < count; i++) SkeletonCard(download: download),
+      ],
+    ),
+  );
+}
+
+/// Placeholder for the file-details card while it loads.
+class SkeletonDetail extends StatelessWidget {
+  const SkeletonDetail({super.key});
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'Loading',
+    child: Card(
+      child: Shimmer(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Bone(width: 56, height: 56, radius: 17),
+              const SizedBox(height: 16),
+              const Bone(width: 220, height: 20),
+              const SizedBox(height: 10),
+              const Bone(width: 120, height: 13),
+              const SizedBox(height: 16),
+              Row(
+                children: const [
+                  Bone(width: 84, height: 24, radius: 99),
+                  SizedBox(width: 8),
+                  Bone(width: 70, height: 24, radius: 99),
+                  SizedBox(width: 8),
+                  Bone(width: 90, height: 24, radius: 99),
+                ],
+              ),
+              const SizedBox(height: 16),
+              const Bone(width: 160, height: 11),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Placeholder for a preview (image / text) while it loads.
+class SkeletonPreview extends StatelessWidget {
+  const SkeletonPreview({super.key});
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'Loading preview',
+    child: Shimmer(child: const Bone(height: 220, radius: 14)),
+  );
+}

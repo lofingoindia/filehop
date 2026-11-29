@@ -285,7 +285,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Widget filesTab(Computer? computer) {
     if (computer == null) {
-      if (loading) return const Center(child: CircularProgressIndicator());
+      if (loading) {
+        return const SingleChildScrollView(
+          physics: NeverScrollableScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: SkeletonList(count: 6),
+        );
+      }
       return Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
@@ -655,11 +661,6 @@ class _LibraryViewState extends State<LibraryView> {
             ),
           ],
         ),
-        if (busy)
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 10, 16, 0),
-            child: LinearProgressIndicator(),
-          ),
         if (error != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
@@ -677,10 +678,7 @@ class _LibraryViewState extends State<LibraryView> {
               itemBuilder: (context, index) {
                 if (visible.isEmpty) {
                   return busy
-                      ? const Padding(
-                          padding: EdgeInsets.all(24),
-                          child: Text('Loading library…'),
-                        )
+                      ? const SkeletonList(count: 6)
                       : EmptyState(
                           icon: error != null
                               ? Icons.cloud_off_outlined
@@ -896,11 +894,7 @@ class _FileScreenState extends State<FileScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          if (loading || previewing || startingDownload)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 12),
-              child: LinearProgressIndicator(),
-            ),
+          if (value == null && error == null) const SkeletonDetail(),
           if (value != null) ...[
             Card(
               child: Padding(
@@ -958,7 +952,7 @@ class _FileScreenState extends State<FileScreen> {
                     ? null
                     : () => download(value),
                 icon: const Icon(Icons.download_outlined),
-                label: const Text('Download'),
+                label: Text(startingDownload ? 'Starting…' : 'Download'),
               ),
             if (value.available && !value.verifiable)
               const Notice(
@@ -974,6 +968,10 @@ class _FileScreenState extends State<FileScreen> {
                 icon: const Icon(Icons.visibility_outlined),
                 label: const Text('Preview'),
               ),
+            ],
+            if (previewing) ...[
+              const SizedBox(height: 16),
+              const SkeletonPreview(),
             ],
             if (preview != null && value.preview == 'text') ...[
               const SizedBox(height: 16),

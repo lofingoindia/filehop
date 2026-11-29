@@ -133,11 +133,7 @@ class _DownloadsScreenState extends State<DownloadsScreen>
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
-          if (loading)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 12),
-              child: LinearProgressIndicator(),
-            ),
+          if (loading) const SkeletonList(count: 4, download: true),
           if (error != null) Notice(error!, onRetry: refresh),
           if (!loading && items.isEmpty)
             const EmptyState(
