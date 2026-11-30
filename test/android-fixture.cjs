@@ -58,12 +58,12 @@ async function main() {
   const administrator = http.createServer(async (req, res) => {
     try {
       if (req.method !== 'POST') return res.writeHead(405).end();
-      if (req.url === '/invites') {
-        const secondInvite = second.devices.invite(emulatorHost, second.port);
+      if (req.url === '/invite/first' || req.url === '/invite/second') {
+        const host = req.url === '/invite/first' ? first : second;
+        const invite = host.devices.invite(emulatorHost, host.port);
         const response = JSON.stringify({
-          first: first.devices.invite(emulatorHost, first.port).url,
-          second: secondInvite.url,
-          code: secondInvite.code,
+          url: invite.url,
+          code: invite.code,
         });
         return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(response);
       } else if (req.url === '/update') {

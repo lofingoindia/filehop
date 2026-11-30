@@ -24,11 +24,11 @@ Future<int?> alterFixture(String operation) async {
   }
 }
 
-Future<Map<String, dynamic>> freshInvites() async {
+Future<Map<String, dynamic>> freshInvite(String host) async {
   const fixture = String.fromEnvironment('FILEHOP_TEST_FIXTURE');
   final client = HttpClient();
   try {
-    final request = await client.postUrl(Uri.parse('$fixture/invites'));
+    final request = await client.postUrl(Uri.parse('$fixture/invite/$host'));
     final response = await request.close();
     expect(response.statusCode, 200);
     return jsonDecode(await response.transform(utf8.decoder).join())
@@ -74,10 +74,8 @@ void main() {
       );
       await tester.pumpWidget(const FileHopApp());
       await tester.runAsync(() async {
-        final invites = await freshInvites();
-        final firstQr = invites['first'] as String;
-        final secondQr = invites['second'] as String;
-        final uri = Uri.parse(firstQr);
+        final pinCheck = await freshInvite('first');
+        final uri = Uri.parse(pinCheck['url'] as String);
         final pin = uri.queryParameters['pin']!;
         final changedPin =
             '${pin.startsWith('0') ? '1' : '0'}${pin.substring(1)}';
@@ -90,12 +88,15 @@ void main() {
             isA<PlatformException>().having((e) => e.code, 'code', 'identity'),
           ),
         );
+        final firstInvite = await freshInvite('first');
         final first = await completePairing(
           api,
-          await api.beginPairingQr(firstQr),
+          await api.beginPairingQr(firstInvite['url'] as String),
         );
-        final secondEndpoint = Uri.parse(secondQr).queryParameters;
-        final secondCode = invites['code'] as String;
+        final secondInvite = await freshInvite('second');
+        final secondEndpoint = Uri.parse(secondInvite['url'] as String)
+            .queryParameters;
+        final secondCode = secondInvite['code'] as String;
         final second = await completePairing(
           api,
           await api.beginPairingCode(
