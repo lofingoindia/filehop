@@ -23,7 +23,7 @@ import {
 } from 'electron';
 import QRCode from 'qrcode';
 import type { AppState, DesktopPanel, NetworkState, Settings, Share, ShareView, Transfer } from '../shared/types';
-import { DesktopStore, type ProfileProtection } from './store';
+import { DesktopStore, isThemePreference, type ProfileProtection } from './store';
 import { openProfileProtection } from './protection';
 import { ShareManager } from './shares';
 import { listInterfaces, pickInterface } from './network';
@@ -405,9 +405,15 @@ function main(profile: string, protection: ProfileProtection, pendingInstances: 
       if (typeof p.sharingPaused !== 'boolean') throw new Error('Invalid sharing setting');
       next.sharingPaused = p.sharingPaused;
     }
+    if (p.theme !== undefined) {
+      if (!isThemePreference(p.theme)) throw new Error('Invalid theme');
+      next.theme = p.theme;
+    }
     const reconfigure = next.interfaceName !== settings.interfaceName || next.port !== settings.port;
+    const themeChanged = next.theme !== settings.theme;
     database.saveSettings(next);
     settings = next;
+    if (themeChanged) nativeTheme.themeSource = next.theme;
     server.setPaused(next.sharingPaused);
     pushState();
     if (p.autoStart !== undefined) reconcileAutoStart(true);
@@ -480,6 +486,14 @@ function main(profile: string, protection: ProfileProtection, pendingInstances: 
   }
 
   // ---- window ------------------------------------------------------------------------------------
+  // Match the renderer background before its stylesheet loads.
+  const windowBackground = () => nativeTheme.shouldUseDarkColors ? '#0f1117' : '#f7f7fb';
+  const titleBarOverlay = () => ({
+    color: windowBackground(),
+    symbolColor: nativeTheme.shouldUseDarkColors ? '#b2b8cc' : '#5b5b69',
+    height: 44,
+  });
+
   function createWindow(): void {
     win = new BrowserWindow({
       width: 1040,
@@ -487,8 +501,12 @@ function main(profile: string, protection: ProfileProtection, pendingInstances: 
       minWidth: 760,
       minHeight: 520,
       title: 'FileHop',
+      icon: path.join(app.getAppPath(), 'assets', 'filehop.png'),
       show: false,
-      backgroundColor: nativeTheme.shouldUseDarkColors ? '#18181b' : '#f6f6f7',
+      backgroundColor: windowBackground(),
+      autoHideMenuBar: true,
+      titleBarStyle: 'hidden',
+      titleBarOverlay: titleBarOverlay(),
       webPreferences: {
         preload: path.join(__dirname, '..', 'preload', 'preload.js'),
         contextIsolation: true,
@@ -552,6 +570,12 @@ function main(profile: string, protection: ProfileProtection, pendingInstances: 
   for (const { argv, data } of pendingInstances) secondInstance(argv, data);
 
   app.whenReady().then(async () => {
+    nativeTheme.themeSource = settings.theme;
+    nativeTheme.on('updated', () => {
+      if (!win || win.isDestroyed()) return;
+      win.setBackgroundColor(windowBackground());
+      if (process.platform !== 'darwin') win.setTitleBarOverlay(titleBarOverlay());
+    });
     const root = path.join(app.getAppPath(), 'dist', 'renderer');
     protocol.handle('app', (req) => {
       const file = path.normalize(path.join(root, decodeURIComponent(new URL(req.url).pathname)));
@@ -560,7 +584,7 @@ function main(profile: string, protection: ProfileProtection, pendingInstances: 
     });
     session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
-    if (app.isPackaged && process.platform !== 'darwin') Menu.setApplicationMenu(null);
+    if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
     try {
       if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error('Windows secure storage is unavailable.');
       const registry = await Devices.open(database.pairing(

@@ -38,6 +38,8 @@ export interface Share {
   statIno?: number;
 }
 
+export type ThemePreference = 'system' | 'light' | 'dark';
+
 export interface Settings {
   port: number;
   /** Preferred network interface name; null means "pick automatically". */
@@ -45,6 +47,7 @@ export interface Settings {
   autoStart: boolean;
   sharingPaused: boolean;
   downloadDirectory?: string;
+  theme: ThemePreference;
 }
 
 export interface NetInterface {

@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { AppState, ShareView, Transfer } from '../shared/types';
+import type { AppState, Settings, ShareView, Transfer } from '../shared/types';
 import { DevicePanel } from './DevicePanel';
 import { DownloadsPanel, RemoteLibraryPanel } from './ReceivingPanels';
 import { ShareDetail } from './ShareDetail';
-import { ConfirmDialog, FileIcon, Icon, formatBytes, type ConfirmRequest } from './ui';
+import { ConfirmDialog, FileIcon, Icon, Logo, formatBytes, type ConfirmRequest } from './ui';
 
 const api = window.filehop;
+const themes = [
+  { value: 'system', label: 'System', icon: 'monitor' },
+  { value: 'light', label: 'Light', icon: 'sun' },
+  { value: 'dark', label: 'Dark', icon: 'moon' },
+] as const;
 
 export function App() {
   const [state, setState] = useState<AppState | null>(null);
@@ -129,6 +134,7 @@ export function App() {
 
   return (
     <div className={`app ${dragging ? 'dragging' : ''}`}>
+      <div className="drag-strip" aria-hidden="true" style={shares.length === 0 ? { left: 0 } : undefined} />
       {shares.length === 0 ? (
         <EmptyState state={state} onDevices={() => showDevices(true)} onSettings={() => showSettings(true)}
           onLibrary={() => showLibrary(true)} onDownloads={() => showDownloads(true)} />
@@ -136,21 +142,49 @@ export function App() {
         <>
           <aside className="sidebar">
             <header className="sidebar-head">
-              <span className="brand">FileHop</span>
-              <button className="btn small primary" onClick={() => api.pickFiles()}>
-                <Icon name="plus" size={16} /> Add file
+              <span className="brand">
+                <Logo size={28} />
+                FileHop
+              </span>
+              <button className="btn primary add-btn" onClick={() => api.pickFiles()} aria-label="Add file" title="Add file">
+                <Icon name="plus" size={18} />
               </button>
             </header>
+            <div className="list-label">
+              <span>Shared files</span>
+              <span className="count">{shares.length}</span>
+            </div>
             <ShareList shares={shares} selected={selected} flashing={flashing} transfers={transfers} onSelect={setSelected} />
-            <button className="btn small devices-button" onClick={() => showLibrary(true)}>Shared with me</button>
-            <button className="btn small devices-button" onClick={() => showDownloads(true)}>Downloads</button>
-            <button className="btn small devices-button" onClick={() => showDevices(true)}>Paired devices</button>
-            <button className="btn small devices-button" onClick={() => showSettings(true)}>Settings</button>
-            <p className="drop-hint">Drop files anywhere to add them</p>
+            <p className="drop-hint">
+              <Icon name="upload" size={14} /> Drop files anywhere to share them
+            </p>
+            <nav className="side-nav" aria-label="App">
+              <button className="nav-item" onClick={() => showLibrary(true)}>
+                <Icon name="folder" size={18} /> Shared with me
+              </button>
+              <button className="nav-item" onClick={() => showDownloads(true)}>
+                <Icon name="download" size={18} /> Downloads
+              </button>
+              <button className="nav-item" onClick={() => showDevices(true)}>
+                <Icon name="phone" size={18} /> Devices
+                {state.devices.length > 0 && <span className="count">{state.devices.length}</span>}
+              </button>
+              <button className="nav-item" onClick={() => showSettings(true)}>
+                <Icon name="settings" size={18} /> Settings
+              </button>
+            </nav>
             <NetworkFooter state={state} onHelp={() => setHelp(true)} />
           </aside>
           <main className="main">
-            {state.settings.sharingPaused && <div className="callout info">FileHop sharing is paused. Resume from Settings or the tray.</div>}
+            {state.settings.sharingPaused && (
+              <div className="callout info">
+                <Icon name="pause" size={20} />
+                <div>
+                  <strong>Sharing is paused</strong>
+                  <p>Outgoing sharing is paused. Resume from Settings or the tray.</p>
+                </div>
+              </div>
+            )}
             {firewallTip && navigator.userAgent.includes('Windows') && (
               <div className="callout info">
                 <Icon name="alert" size={20} />
@@ -173,7 +207,6 @@ export function App() {
                 flash={flashing.has(current.id)}
                 onConfirm={setConfirm}
                 onToast={showToast}
-                onHelp={() => setHelp(true)}
               />
             )}
           </main>
@@ -260,6 +293,57 @@ function statusLabel(status: ShareView['status']): string {
   return status === 'available' ? 'Available' : status === 'paused' ? 'Paused' : 'File missing';
 }
 
+type NetOption = { value: string; label: string; detail?: string; tag?: string };
+
+function NetworkSelect({ value, options, onChange }: { value: string; options: NetOption[]; onChange: (value: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const current = options.find((o) => o.value === value) ?? options[0];
+
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', away);
+    return () => document.removeEventListener('mousedown', away);
+  }, [open]);
+
+  const choose = (v: string) => { setOpen(false); if (v !== value) onChange(v); };
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false); return; }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    if (!open) { setOpen(true); return; }
+    const i = options.findIndex((o) => o.value === value);
+    const next = options[Math.min(options.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+    onChange(next.value);
+  };
+
+  return (
+    <div className="net-select" ref={root} onKeyDown={onKey}>
+      <button type="button" className="net-trigger" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <span className="net-value">{current.label}{current.detail && <span className="net-detail"> · {current.detail}</span>}</span>
+        <Icon name="chevron" size={16} />
+      </button>
+      {open && (
+        <ul className="net-menu" role="listbox">
+          {options.map((o) => (
+            <li key={o.value} role="option" aria-selected={o.value === value}>
+              <button type="button" className={`net-option ${o.value === value ? 'on' : ''}`} onClick={() => choose(o.value)}>
+                <span className="net-option-text">
+                  <span className="net-option-name">{o.label}</span>
+                  {o.detail && <span className="net-detail">{o.detail}</span>}
+                </span>
+                {o.tag && <span className="badge">{o.tag}</span>}
+                {o.value === value && <Icon name="check" size={16} />}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function NetworkFooter({ state, onHelp }: { state: AppState; onHelp: () => void }) {
   const { network, settings } = state;
   const ok = !!network.active && !!network.port;
@@ -267,25 +351,24 @@ function NetworkFooter({ state, onHelp }: { state: AppState; onHelp: () => void 
     <footer className="net">
       <div className="net-row">
         <span className={`status-dot ${ok ? 'available' : 'missing'}`} aria-hidden="true" />
-        <label className="net-label" htmlFor="iface">
-          {ok ? 'Sharing on' : 'Not sharing'}
-        </label>
-        <select
-          id="iface"
-          className="net-select"
+        <span className="net-label">{ok ? 'Sharing on' : 'Not sharing'}</span>
+        <NetworkSelect
           value={settings.interfaceName ?? ''}
-          onChange={(e) => api.setSettings({ interfaceName: e.target.value || null })}
-        >
-          <option value="">
-            Automatic{network.active && !settings.interfaceName ? ` · ${network.active.address}` : ''}
-          </option>
-          {network.interfaces.map((i) => (
-            <option key={`${i.name}-${i.address}`} value={i.name}>
-              {i.name} · {i.address}
-              {i.virtual ? ' (virtual)' : ''}
-            </option>
-          ))}
-        </select>
+          options={[
+            {
+              value: '',
+              label: 'Automatic',
+              detail: network.active && !settings.interfaceName ? network.active.address : undefined,
+            },
+            ...network.interfaces.map((i) => ({
+              value: i.name,
+              label: i.name,
+              detail: i.address,
+              tag: i.virtual ? 'virtual' : undefined,
+            })),
+          ]}
+          onChange={(value) => api.setSettings({ interfaceName: value || null })}
+        />
       </div>
       {!ok && (
         <p className="net-error">
@@ -294,7 +377,7 @@ function NetworkFooter({ state, onHelp }: { state: AppState; onHelp: () => void 
             : network.error ?? 'Starting…'}
         </p>
       )}
-      <p className="net-note">Links are secret but not encrypted. Avoid sharing on public Wi-Fi.</p>
+      <p className="net-note">Links are secret but not encrypted. Avoid public Wi-Fi.</p>
       <button className="text-btn" onClick={onHelp}>
         <Icon name="help" size={16} /> Phone can’t open the link?
       </button>
@@ -308,6 +391,10 @@ function EmptyState({ state, onDevices, onSettings, onLibrary, onDownloads }: {
   const { active, port } = state.network;
   return (
     <main className="empty">
+      <div className="empty-brand">
+        <Logo size={36} />
+        <span>FileHop</span>
+      </div>
       <button className="dropzone" onClick={() => api.pickFiles()}>
         <span className="dropzone-icon">
           <Icon name="upload" size={30} />
@@ -320,11 +407,28 @@ function EmptyState({ state, onDevices, onSettings, onLibrary, onDownloads }: {
           <Icon name="plus" size={16} /> Choose a file
         </span>
       </button>
+      <ol className="steps">
+        <li>
+          <span className="step-icon"><Icon name="plus" size={18} /></span>
+          <strong>Add a file</strong>
+          <span>Drop it here or browse</span>
+        </li>
+        <li>
+          <span className="step-icon"><Icon name="qr" size={18} /></span>
+          <strong>Choose who can access it</strong>
+          <span>Share with paired devices or enable a QR link</span>
+        </li>
+        <li>
+          <span className="step-icon"><Icon name="save" size={18} /></span>
+          <strong>Save to update</strong>
+          <span>Same link, new version</span>
+        </li>
+      </ol>
       <div className="empty-actions">
-        <button className="btn" onClick={onLibrary}>Shared with me</button>
-        <button className="btn" onClick={onDownloads}>Downloads</button>
-        <button className="btn" onClick={onDevices}>Paired devices</button>
-        <button className="btn" onClick={onSettings}>Settings</button>
+        <button className="btn" onClick={onLibrary}><Icon name="folder" size={16} /> Shared with me</button>
+        <button className="btn" onClick={onDownloads}><Icon name="download" size={16} /> Downloads</button>
+        <button className="btn" onClick={onDevices}><Icon name="phone" size={16} /> Connected devices</button>
+        <button className="btn" onClick={onSettings}><Icon name="settings" size={16} /> Settings</button>
       </div>
       <p className="empty-note">
         {active && port ? `Ready on ${active.name} · ${active.address}. ` : 'Waiting for a network connection. '}
@@ -340,34 +444,78 @@ function SharingSettings({ state, statusOnly, onClose }: { state: AppState; stat
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => ref.current?.showModal(), []);
-  const update = async (key: 'autoStart' | 'sharingPaused', value: boolean) => {
-    setBusy(true);
+  const update = async (patch: Partial<Settings>) => {
+    const lockCheckboxes = patch.theme === undefined;
+    if (lockCheckboxes) setBusy(true);
     setError('');
-    try { await api.setSettings({ [key]: value }); }
+    try { await api.setSettings(patch); }
     catch (err) { setError((err as Error).message); }
-    finally { setBusy(false); }
+    finally { if (lockCheckboxes) setBusy(false); }
   };
   return (
-    <dialog ref={ref} className="dialog help" onCancel={(event) => { event.preventDefault(); onClose(); }}>
-      <h2>{statusOnly ? 'Sharing status' : 'FileHop settings'}</h2>
-      <p>{state.settings.sharingPaused ? 'Sharing paused' : state.network.port ? 'Sharing available' : 'Waiting for a local network'}</p>
-      {state.network.active && <p>{state.network.active.name} · {state.network.active.address}</p>}
+    <dialog ref={ref} className="dialog settings" aria-labelledby="settings-title" onCancel={(event) => { event.preventDefault(); onClose(); }}>
+      <div className="dialog-head">
+        <h2 id="settings-title">{statusOnly ? 'Sharing status' : 'Settings'}</h2>
+        <button className="icon-btn" aria-label="Close" onClick={onClose}>
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+      {!statusOnly && (
+        <fieldset className="theme-picker">
+          <legend>Appearance</legend>
+          <div className="theme-options">
+            {themes.map(({ value, label, icon }) => (
+              <label key={value} className="theme-option">
+                <input
+                  type="radio"
+                  name="theme"
+                  value={value}
+                  checked={state.settings.theme === value}
+                  onChange={() => void update({ theme: value })}
+                />
+                <Icon name={icon} size={17} />
+                {label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
+      <div className="status-card">
+        <span
+          className={`status-dot ${state.settings.sharingPaused ? 'paused' : state.network.port ? 'available' : 'missing'}`}
+          aria-hidden="true"
+        />
+        <div>
+          <strong>
+            {state.settings.sharingPaused ? 'Sharing paused' : state.network.port ? 'Sharing available' : 'Waiting for a local network'}
+          </strong>
+          {state.network.active && (
+            <span className="mono">{state.network.active.name} · {state.network.active.address}</span>
+          )}
+        </div>
+      </div>
       <label className="setting-row">
-        <input type="checkbox" checked={state.settings.sharingPaused} disabled={busy} onChange={(event) => void update('sharingPaused', event.target.checked)} />
-        Pause all sharing
+        <span className="setting-text">
+          <strong>Pause all sharing</strong>
+          <span>Turns every link and QR code off until you resume.</span>
+        </span>
+        <input type="checkbox" className="switch" role="switch" checked={state.settings.sharingPaused} disabled={busy} onChange={(event) => void update({ sharingPaused: event.target.checked })} />
       </label>
       {!statusOnly && (
         <>
           <label className="setting-row">
-            <input type="checkbox" checked={state.settings.autoStart} disabled={busy} onChange={(event) => void update('autoStart', event.target.checked)} />
-            Start FileHop in the tray when I sign in to Windows
+            <span className="setting-text">
+              <strong>Start with Windows</strong>
+              <span>Open FileHop in the tray when you sign in.</span>
+            </span>
+            <input type="checkbox" className="switch" role="switch" checked={state.settings.autoStart} disabled={busy} onChange={(event) => void update({ autoStart: event.target.checked })} />
           </label>
-          {state.autoStartError && <p role="status">{state.autoStartError}</p>}
+          {state.autoStartError && <p className="form-note" role="status">{state.autoStartError}</p>}
         </>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && <p className="form-note error" role="alert">{error}</p>}
       <div className="dialog-actions">
-        {!statusOnly && <button className="btn" onClick={() => void api.quit()}>Quit FileHop</button>}
+        {!statusOnly && <button className="btn" onClick={() => void api.quit()}><Icon name="logout" size={16} /> Quit FileHop</button>}
         <button className="btn primary" onClick={onClose}>Done</button>
       </div>
     </dialog>

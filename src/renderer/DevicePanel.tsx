@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppState, DeviceView, NearbyDevice, PendingPairing } from '../shared/types';
+import { Icon } from './ui';
 
 export function DevicePanel({ state, onClose }: { state: AppState; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -65,41 +66,53 @@ export function DevicePanel({ state, onClose }: { state: AppState; onClose: () =
   const used = invite && state.devices.some((device) => device.pairedAt >= invite.expiresAt - 120_000);
   const incoming = state.incomingPairing;
   return (
-    <dialog className="dialog device-panel" ref={dialog} onCancel={(event) => { event.preventDefault(); close(); }}>
-      <div className="dialog-head"><h2>Devices</h2><button className="btn small" disabled={busy} onClick={close}>Close</button></div>
-      <p>Paired devices can browse and download files you grant them access to.</p>
-      <div className="actions">
-        <button className="btn primary" disabled={!state.pairingAvailable || busy} onClick={() => void generate()}>
-          {invite && remaining && !used ? 'Generate new invitation' : 'Pair device'}
-        </button>
-        <button className="btn" disabled={!state.pairingAvailable || busy} onClick={() => {
-          setJoining(true);
-          void act(async () => setNearby(await window.filehop.findDevices()));
-        }}>Enter a pairing code</button>
+    <dialog className="dialog device-panel" ref={dialog} aria-labelledby="devices-title" onCancel={(event) => { event.preventDefault(); close(); }}>
+      <div className="dialog-head">
+        <h2 id="devices-title">Connected devices</h2>
+        <button className="icon-btn" aria-label="Close" disabled={busy} onClick={close}><Icon name="close" size={16} /></button>
       </div>
-      {!state.pairingAvailable && <p>{state.pairingError ?? 'Connect this computer to your local network to pair a device.'}</p>}
-      {state.network.active && state.companionPort && (
-        <p>Manual address <strong>{state.network.active.address}:{state.companionPort}</strong></p>
-      )}
-      {!!remaining && invite && !used && !incoming && state.pairingAvailable && (
-        <div className="pairing-code">
-          <img src={invite.qr} alt="FileHop device pairing QR code" width="240" height="240" />
-          <div>
-            <p>Scan with the FileHop Android app or enter this pairing code on the other device.</p>
-            <p><code className="mono">{invite.code.slice(0, 4)}-{invite.code.slice(4)}</code></p>
-            <p>Expires in {remaining}s.</p>
-            <button className="btn small" onClick={() => void act(async () => {
-              await window.filehop.copyPairingCode(invite.code);
-              setStatus('Pairing code copied.');
-            })}>Copy code</button>{' '}
-            <button className="btn small" onClick={() => void act(async () => {
-              await window.filehop.cancelInvite();
-              setInvite(null);
-            })}>Cancel invitation</button>
+      <p className="dialog-lead">Paired devices can browse and download files you grant them access to.</p>
+      <section className="pair-card">
+        <div className="pair-top">
+          <span className="pair-icon"><Icon name="qr" size={22} /></span>
+          <div className="pair-text">
+            <strong>Pair a new device</strong>
+            <span>Pair a phone or another Windows computer.</span>
           </div>
+          <button className="btn primary" disabled={!state.pairingAvailable || busy} onClick={() => void generate()}>
+            {invite && remaining && !used ? 'Generate new invitation' : 'Pair device'}
+          </button>
         </div>
-      )}
-      {incoming && <section>
+        <div className="actions">
+          <button className="btn" disabled={!state.pairingAvailable || busy} onClick={() => {
+            setJoining(true);
+            void act(async () => setNearby(await window.filehop.findDevices()));
+          }}>Enter a pairing code</button>
+        </div>
+        {!state.pairingAvailable && <p className="form-note">{state.pairingError ?? 'Connect this computer to your local network to pair a device.'}</p>}
+        {state.network.active && state.companionPort && (
+          <p className="pair-address">Manual address <strong className="mono">{state.network.active.address}:{state.companionPort}</strong></p>
+        )}
+        {!!remaining && invite && !used && !incoming && state.pairingAvailable && (
+          <div className="pairing-code">
+            <img src={invite.qr} alt="FileHop device pairing QR code" width="220" height="220" />
+            <div>
+              <p>Scan with the FileHop Android app or enter this pairing code on the other device.</p>
+              <p><code className="mono">{invite.code.slice(0, 4)}-{invite.code.slice(4)}</code></p>
+              <p>Expires in {remaining}s.</p>
+              <button className="btn small" onClick={() => void act(async () => {
+                await window.filehop.copyPairingCode(invite.code);
+                setStatus('Pairing code copied.');
+              })}>Copy code</button>{' '}
+              <button className="btn small" onClick={() => void act(async () => {
+                await window.filehop.cancelInvite();
+                setInvite(null);
+              })}>Cancel invitation</button>
+            </div>
+          </div>
+        )}
+      </section>
+      {incoming && <section className="pair-card">
         <h3>Pair with {incoming.name}?</h3>
         <p>{incoming.platform} · <code>{incoming.id.slice(-8)}</code></p>
         <p>{incoming.approved ? 'Approved. Waiting for the other device to finish.' : 'Confirm that this is the device you want to pair.'}</p>
@@ -143,48 +156,70 @@ export function DevicePanel({ state, onClose }: { state: AppState; onClose: () =
         <button className="btn" disabled={busy} onClick={() => void finish(p.id)}>Check pairing</button>{' '}
         <button className="btn" disabled={busy} onClick={() => void act(() => window.filehop.cancelPairing(p.id))}>Cancel pairing</button>
       </section>)}
-      {status && <p role="status">{status}</p>}
-      {used ? <p role="status">Device paired.</p> : invite && !remaining && <p>This pairing code has expired.</p>}
-      {error && <p role="alert">{error}</p>}
-      {state.devices.length === 0 && <p>No paired devices yet.</p>}
+      {status && <p className="form-note" role="status">{status}</p>}
+      {used ? <p className="form-note ok" role="status"><Icon name="check" size={16} /> Device paired.</p> : invite && !remaining && <p className="form-note">This pairing code has expired.</p>}
+      {error && <p className="form-note error" role="alert">{error}</p>}
+      <div className="list-label">
+        <span>Paired devices</span>
+        <span className="count">{state.devices.length}</span>
+      </div>
+      {state.devices.length === 0 && <p className="empty-line device-empty">No paired devices yet.</p>}
       <ul className="paired-list">
         {state.devices.map((device) => (
           <li key={device.id}>
-            <div>
+            <span className="device-avatar"><Icon name={device.platform === 'Windows' ? 'monitor' : 'phone'} size={18} /></span>
+            <div className="device-text">
               <strong>{device.name}</strong>
-              <div>{device.platform} · {device.reachable ? 'Active recently' : 'Offline'}</div>
+              <span className="device-status">
+                <span className={`status-dot ${device.reachable ? 'available' : 'paused'}`} aria-hidden="true" />
+                {device.platform} · {device.reachable ? 'Active recently' : 'Offline'}
+              </span>
               <small>Paired {new Date(device.pairedAt).toLocaleString()} · Last seen {new Date(device.lastSeen).toLocaleString()}</small>
+              <details>
+                <summary>File access</summary>
+                {state.shares.filter((share) => !share.recovered).map((share) => {
+                  const allowed = share.audience === 'all' || share.recipients.includes(device.id);
+                  return (
+                    <label className="setting-row" key={share.id}>
+                      <input type="checkbox" checked={allowed} onChange={() => {
+                        const current = share.audience === 'all' ? state.devices.map((d) => d.id) : share.recipients;
+                        const updated = allowed ? current.filter((id) => id !== device.id) : [...current, device.id];
+                        void window.filehop.setAudience(share.id, updated.length ? 'specific' : 'only', updated)
+                          .catch((err: Error) => setError(err.message));
+                      }} />
+                      {share.name}{share.audience === 'all' ? ' · All paired devices' : ''}
+                    </label>
+                  );
+                })}
+                {!state.shares.some((share) => !share.recovered) && <p>No files available to grant.</p>}
+                <p>Removing access from an all-devices file limits it to the remaining paired devices. Restricting access disables its existing browser link.</p>
+              </details>
             </div>
-            <details>
-              <summary>File access</summary>
-              {state.shares.filter((share) => !share.recovered).map((share) => {
-                const allowed = share.audience === 'all' || share.recipients.includes(device.id);
-                return (
-                  <label className="setting-row" key={share.id}>
-                    <input type="checkbox" checked={allowed} onChange={() => {
-                      const current = share.audience === 'all' ? state.devices.map((d) => d.id) : share.recipients;
-                      const updated = allowed ? current.filter((id) => id !== device.id) : [...current, device.id];
-                      void window.filehop.setAudience(share.id, updated.length ? 'specific' : 'only', updated)
-                        .catch((err: Error) => setError(err.message));
-                    }} />
-                    {share.name}{share.audience === 'all' ? ' · All paired devices' : ''}
-                  </label>
-                );
-              })}
-              {!state.shares.some((share) => !share.recovered) && <p>No files available to grant.</p>}
-              <p>Removing access from an all-devices file limits it to the remaining paired devices. Restricting access disables its existing browser link.</p>
-            </details>
-            <button className="btn small" onClick={() => setRevoke(device)}>Revoke</button>
+            <button className="btn small ghost-danger" onClick={() => setRevoke(device)}>Revoke</button>
           </li>
         ))}
       </ul>
       {revoke && (
-        <div role="group" aria-label="Confirm revocation">
-          <p>Revoke access for {revoke.name}?</p>
-          <button className="btn small" onClick={() => setRevoke(null)}>Cancel</button>{' '}
-          <button className="btn small" onClick={() => {
-            void window.filehop.revokeDevice(revoke.id).then(() => setRevoke(null)).catch((err: Error) => setError(err.message));
-          }}>Revoke access</button>
+        <div className="callout warn revoke-box" role="group" aria-label="Confirm revocation">
+          <Icon name="alert" size={20} />
+          <div>
+            <strong>Revoke access for {revoke.name}?</strong>
+            <p>This device will no longer be able to see or download your files.</p>
+            <div className="revoke-actions">
+              <button className="btn small" onClick={() => setRevoke(null)}>Cancel</button>
+              <button
+                className="btn small danger"
+                onClick={() => {
+                  void window.filehop
+                    .revokeDevice(revoke.id)
+                    .then(() => setRevoke(null))
+                    .catch((err: Error) => setError(err.message));
+                }}
+              >
+                Revoke access
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </dialog>

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import path from 'node:path';
 import type { Device } from './devices';
-import type { IncomingDownload, Settings, Share, VersionEntry } from '../shared/types';
+import type { IncomingDownload, Settings, Share, ThemePreference, VersionEntry } from '../shared/types';
 import { newShareToken } from './shares';
 
 export interface StoredData {
@@ -11,11 +11,15 @@ export interface StoredData {
   shares: Share[];
 }
 
-export const DEFAULT_SETTINGS: Settings = { port: 8765, interfaceName: null, autoStart: true, sharingPaused: false };
+export const DEFAULT_SETTINGS: Settings = { port: 8765, interfaceName: null, autoStart: true, sharingPaused: false, theme: 'system' };
 const SCHEMA = 1;
 const HASH = /^[a-f0-9]{64}$/;
 const ID = /^[\w-]{12}$/;
 const TOKEN = /^[\w-]{32}$/;
+
+export function isThemePreference(value: unknown): value is ThemePreference {
+  return value === 'system' || value === 'light' || value === 'dark';
+}
 
 function object(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -64,6 +68,7 @@ function decode(text: string): { data: StoredData; damaged: boolean } | null {
   if (typeof input?.interfaceName === 'string' && input.interfaceName.length <= 256) settings.interfaceName = input.interfaceName;
   if (typeof input?.autoStart === 'boolean') settings.autoStart = input.autoStart;
   if (typeof input?.sharingPaused === 'boolean') settings.sharingPaused = input.sharingPaused;
+  if (isThemePreference(input?.theme)) settings.theme = input.theme;
   const shares = new Map<string, Share>();
   const seen = new Set<string>();
   for (const item of raw.shares) {
@@ -114,7 +119,7 @@ export interface PairingStore {
 }
 
 const APPLICATION_ID = 0x46484f50;
-const DATABASE_VERSION = 4;
+const DATABASE_VERSION = 5;
 
 export interface ProfileProtection {
   encrypt(value: string): Buffer;
@@ -160,7 +165,8 @@ export class DesktopStore {
         throw new Error('Unsupported FileHop database.');
       }
       this.db.exec('PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
-      if (version === 0) this.initialize(loadData(legacyFile));
+      const legacy = version === 0 ? loadData(legacyFile) : undefined;
+      if (legacy) this.initialize(legacy);
       if (version < 2) this.migrateAccess();
       if (version < 3) this.transaction(() => this.db.exec(`
         ALTER TABLE devices ADD COLUMN platform TEXT NOT NULL DEFAULT 'Android' CHECK (platform IN ('Android', 'Windows'));
@@ -180,6 +186,16 @@ export class DesktopStore {
         ) STRICT;
         PRAGMA user_version=4;
       `));
+      if (version < 5) this.transaction(() => {
+        this.db.exec(`
+          ALTER TABLE settings ADD COLUMN theme TEXT NOT NULL DEFAULT 'system' CHECK (theme IN ('system', 'light', 'dark'));
+          PRAGMA user_version=5;
+        `);
+        if (!fsSync.existsSync(marker)) {
+          const theme = (legacy ?? loadData(legacyFile)).settings.theme;
+          this.db.prepare('UPDATE settings SET theme=? WHERE singleton=1').run(theme);
+        }
+      });
       archiveLegacy([legacyFile, legacyFile + '.tmp', legacyFile + '.bak'], this.protection);
       if (!fsSync.existsSync(marker)) {
         const descriptor = fsSync.openSync(marker, 'wx', 0o600);
@@ -262,6 +278,7 @@ export class DesktopStore {
     return { settings: {
       port: settings.port as number, interfaceName: settings.interface_name as string | null,
       autoStart: settings.auto_start === 1, sharingPaused: settings.sharing_paused === 1,
+      theme: isThemePreference(settings.theme) ? settings.theme : DEFAULT_SETTINGS.theme,
       ...(typeof settings.download_directory === 'string' ? { downloadDirectory: settings.download_directory } : {}),
     }, shares };
   }
@@ -288,8 +305,8 @@ export class DesktopStore {
 
   saveSettings(settings: Settings): void {
     this.db.prepare(`
-      UPDATE settings SET port=?, interface_name=?, auto_start=?, sharing_paused=?, download_directory=? WHERE singleton=1
-    `).run(settings.port, settings.interfaceName, Number(settings.autoStart), Number(settings.sharingPaused), settings.downloadDirectory ?? null);
+      UPDATE settings SET port=?, interface_name=?, auto_start=?, sharing_paused=?, download_directory=?, theme=? WHERE singleton=1
+    `).run(settings.port, settings.interfaceName, Number(settings.autoStart), Number(settings.sharingPaused), settings.downloadDirectory ?? null, settings.theme);
   }
 
   downloads(): IncomingDownload[] {

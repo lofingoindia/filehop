@@ -10,10 +10,9 @@ interface Props {
   flash: boolean;
   onConfirm: (req: ConfirmRequest) => void;
   onToast: (text: string) => void;
-  onHelp: () => void;
 }
 
-export function ShareDetail({ share, devices, network, transfers, flash, onConfirm, onToast, onHelp }: Props) {
+export function ShareDetail({ share, devices, network, transfers, flash, onConfirm, onToast }: Props) {
   const now = useNow();
   const api = window.filehop;
   const paused = share.status === 'paused';
@@ -71,20 +70,29 @@ export function ShareDetail({ share, devices, network, transfers, flash, onConfi
 
           <div className="actions">
             <button
-              className="btn primary"
+              className="btn primary icon-action"
+              data-tip="Copy link"
+              aria-label="Copy link"
               disabled={!share.url}
               onClick={async () => {
                 await api.copyLink(share.id);
                 onToast('Link copied');
               }}
             >
-              <Icon name="copy" /> Copy link
-            </button>
-            <button className="btn" onClick={() => api.setPaused(share.id, !paused)}>
-              <Icon name={paused ? 'play' : 'pause'} /> {paused ? 'Resume' : 'Pause'}
+              <Icon name="copy" />
             </button>
             <button
-              className="btn"
+              className="btn icon-action"
+              data-tip={paused ? 'Resume sharing' : 'Pause sharing'}
+              aria-label={paused ? 'Resume sharing' : 'Pause sharing'}
+              onClick={() => api.setPaused(share.id, !paused)}
+            >
+              <Icon name={paused ? 'play' : 'pause'} />
+            </button>
+            <button
+              className="btn icon-action"
+              data-tip="Regenerate link"
+              aria-label="Regenerate link"
               disabled={!share.linkEnabled}
               onClick={() =>
                 onConfirm({
@@ -95,13 +103,21 @@ export function ShareDetail({ share, devices, network, transfers, flash, onConfi
                 })
               }
             >
-              <Icon name="refresh" /> Regenerate link
-            </button>
-            <button className="btn" onClick={() => api.showInFolder(share.id)} disabled={missing}>
-              <Icon name="folder" /> Show in folder
+              <Icon name="refresh" />
             </button>
             <button
-              className="btn ghost-danger"
+              className="btn icon-action"
+              data-tip="Show in folder"
+              aria-label="Show in folder"
+              onClick={() => api.showInFolder(share.id)}
+              disabled={missing}
+            >
+              <Icon name="folder" />
+            </button>
+            <button
+              className="btn ghost-danger icon-action"
+              data-tip="Remove"
+              aria-label="Remove"
               onClick={() =>
                 onConfirm({
                   title: `Stop sharing “${share.name}”?`,
@@ -112,10 +128,9 @@ export function ShareDetail({ share, devices, network, transfers, flash, onConfi
                 })
               }
             >
-              <Icon name="trash" /> Remove
+              <Icon name="trash" />
             </button>
           </div>
-          {share.linkEnabled && <button className="text-btn" onClick={onHelp}>Phone can’t open the link?</button>}
         </div>
       </div>
 
@@ -144,8 +159,11 @@ export function ShareDetail({ share, devices, network, transfers, flash, onConfi
 
       <section className="section" aria-labelledby="transfers-h">
         <h2 id="transfers-h">Transfers</h2>
+        <p className="section-sub">Live downloads from other devices.</p>
         {mine.length === 0 ? (
-          <p className="empty-line">No downloads yet. They show up here live.</p>
+          <p className="empty-line empty-card">
+            <Icon name="phone" size={18} /> No downloads yet. They show up here live.
+          </p>
         ) : (
           <ul className="transfers">
             {mine.map((t) => (
@@ -157,6 +175,7 @@ export function ShareDetail({ share, devices, network, transfers, flash, onConfi
 
       <section className="section" aria-labelledby="history-h">
         <h2 id="history-h">Version history</h2>
+        <p className="section-sub">Every time you save the file, a new version is published to the same link.</p>
         <ol className="history">
           {share.history.map((h) => (
             <li key={h.version} className={h.version === share.version ? 'current' : ''}>

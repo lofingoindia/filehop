@@ -46,7 +46,7 @@ test('a legacy fallback keeps evidence, rotates links and requires local reactiv
 test('migrates current settings, stable share and version history once', async (t) => {
   const { file, share, open, sqlite } = await fixture(t);
   const hash = 'a1'.repeat(32);
-  const settings = { ...DEFAULT_SETTINGS, port: 9001, interfaceName: 'Ethernet', autoStart: false };
+  const settings = { ...DEFAULT_SETTINGS, port: 9001, interfaceName: 'Ethernet', autoStart: false, theme: 'dark' } as const;
   const history = [{ version: 2, hash, size: 9, time: 10 }, { version: 1, hash, size: 8, time: 1 }];
   const legacy = JSON.stringify({ schema: 1, settings, shares: [{ ...share, version: 2, hash, history, size: 9 }] });
   await fs.writeFile(file, legacy);
@@ -66,6 +66,29 @@ test('migrates current settings, stable share and version history once', async (
   restarted.close();
   await fs.unlink(sqlite);
   assert.throws(open, /database is missing/i);
+});
+
+test('upgrades existing SQLite settings to system theme and persists theme changes', async (t) => {
+  const { file, sqlite, open } = await fixture(t);
+  await fs.writeFile(file, JSON.stringify({ settings: { port: 9001, theme: 'invalid' }, shares: [] }));
+  const fresh = open();
+  assert.equal(fresh.load().settings.theme, 'system');
+  fresh.close();
+  const previous = new DatabaseSync(sqlite);
+  previous.exec("ALTER TABLE settings DROP COLUMN theme; UPDATE settings SET download_directory='received'; PRAGMA user_version=4;");
+  previous.close();
+  const expected = { ...DEFAULT_SETTINGS, port: 9001, downloadDirectory: 'received' };
+  const upgraded = open();
+  assert.deepEqual(upgraded.load().settings, expected);
+  upgraded.close();
+  for (const theme of ['light', 'dark', 'system'] as const) {
+    const db = open();
+    db.saveSettings({ ...expected, theme });
+    db.close();
+    const reopened = open();
+    assert.deepEqual(reopened.load().settings, { ...expected, theme });
+    reopened.close();
+  }
 });
 
 test('legacy identity survives migration and revoked devices stay revoked', async (t) => {
