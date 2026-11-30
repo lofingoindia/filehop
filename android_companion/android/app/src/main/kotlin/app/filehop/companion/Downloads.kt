@@ -13,6 +13,9 @@ import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -20,7 +23,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PersistableBundle
 import android.os.SystemClock
-import android.net.Uri
 import android.provider.MediaStore
 import android.util.Log
 import okhttp3.Call
@@ -139,7 +141,9 @@ internal class Downloads(private val context: Context) {
             if (Build.VERSION.SDK_INT >= 34) {
                 val job = JobInfo.Builder(id, ComponentName(context, FileHopJob::class.java))
                     .setUserInitiated(true)
-                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    // NETWORK_TYPE_ANY requires validated internet, which a local network may not have.
+                    .setRequiredNetwork(NetworkRequest.Builder()
+                        .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build())
                     .setEstimatedNetworkBytes(maxOf(1, entry.getLong("size") - part(id).length()), 0)
                     .setExtras(PersistableBundle().apply { putString("lease", lease) })
                     .build()
