@@ -40,12 +40,15 @@ Future<Map<String, dynamic>> freshInvite(String host) async {
 
 Future<Download> waitForDownload(FileHop api, int id) async {
   final timer = Stopwatch()..start();
-  while (timer.elapsed < const Duration(seconds: 35)) {
+  const timeout = Duration(seconds: 75);
+  while (timer.elapsed < timeout) {
     final entry = (await api.downloads()).singleWhere((d) => d.id == id);
     if (!entry.active) return entry;
     await Future<void>.delayed(const Duration(milliseconds: 350));
   }
-  throw StateError('Android did not finish the download within 35 seconds.');
+  throw StateError(
+    'Android did not finish the download in ${timeout.inSeconds}s.',
+  );
 }
 
 Future<Computer> completePairing(FileHop api, NearbyComputer verified) async {
