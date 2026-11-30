@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'protocol.dart';
+import 'widgets.dart';
 
 class PairCodeScreen extends StatefulWidget {
   const PairCodeScreen({super.key, required this.api});
@@ -91,7 +92,7 @@ class _PairCodeScreenState extends State<PairCodeScreen> {
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        if (scanning) const LinearProgressIndicator(),
+        if (scanning) const SkeletonList(count: 1),
         if (nearby.isNotEmpty)
           DropdownButton<NearbyComputer>(
             isExpanded: true,
@@ -135,11 +136,7 @@ class _PairCodeScreenState extends State<PairCodeScreen> {
             if (!verifying) unawaited(verify());
           },
         ),
-        if (error case final message?)
-          Text(
-            message,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
+        if (error case final message?) Notice(message),
         const SizedBox(height: 12),
         FilledButton(
           onPressed: verifying ? null : verify,

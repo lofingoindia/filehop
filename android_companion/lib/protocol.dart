@@ -218,14 +218,18 @@ class FileHop {
         as Map<String, dynamic>,
   );
 
-  Future<Uint8List> preview(FileSource source, SharedFile file) async =>
-      (await channel.invokeMethod<Uint8List>('preview', {
-        'source': source.encode(),
-        'version': file.version,
-        'sha256': file.sha256,
-        'limit': file.preview == 'text' ? 64 * 1024 : 12 * 1024 * 1024,
-        'kind': file.preview ?? '',
-      }))!;
+  Future<Uint8List> preview(
+    FileSource source,
+    SharedFile file, {
+    int? limit,
+    String? kind,
+  }) async => (await channel.invokeMethod<Uint8List>('preview', {
+    'source': source.encode(),
+    'version': file.version,
+    'sha256': file.sha256,
+    'limit': limit ?? (file.preview == 'text' ? 64 * 1024 : 12 * 1024 * 1024),
+    'kind': kind ?? file.preview ?? '',
+  }))!;
 
   Future<int> startDownload(
     FileSource source,
@@ -256,6 +260,21 @@ class FileHop {
   Future<bool?> downloadOutput(int id, String action) =>
       channel.invokeMethod<bool>('${action}Download', {'id': id});
 
+  /// Bytes of a finished download (at most [limit]; text is cut instead of refused).
+  Future<Uint8List> readDownload(
+    int id,
+    int limit, {
+    bool truncate = false,
+  }) async => (await channel.invokeMethod<Uint8List>('readDownload', {
+    'id': id,
+    'limit': limit,
+    'truncate': truncate,
+  }))!;
+
+  /// A content URI the media player can stream a finished download from.
+  Future<String> downloadUri(int id) async =>
+      (await channel.invokeMethod<String>('downloadUri', {'id': id}))!;
+
   Future<void> systemSettings() => channel.invokeMethod('systemSettings');
 }
 
@@ -284,6 +303,7 @@ class Download {
   bool get active =>
       ['queued', 'downloading', 'verifying', 'publishing'].contains(status);
   bool get completed => status == 'completed';
+  bool get isApk => name.toLowerCase().endsWith('.apk');
   bool get resumable => ['paused', 'interrupted', 'failed'].contains(status);
   double get fraction =>
       size > 0 ? (bytes / size).clamp(0, 1) : (completed ? 1 : 0);

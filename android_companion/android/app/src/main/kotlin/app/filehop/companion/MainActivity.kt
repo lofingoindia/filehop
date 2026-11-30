@@ -81,6 +81,30 @@ class MainActivity : FlutterActivity() {
                             downloads.action(call.argument<Int>("id")!!, call.argument<String>("action")!!)
                             null
                         }
+                        "downloadUri" -> downloads.completed(call.argument<Int>("id")!!).getString("uri")
+                        "readDownload" -> {
+                            val entry = downloads.completed(call.argument<Int>("id")!!)
+                            val limit = call.argument<Int>("limit")!!
+                            val truncate = call.argument<Boolean>("truncate") == true
+                            require(limit in 1..(64 * 1024 * 1024))
+                            val input = contentResolver.openInputStream(Uri.parse(entry.getString("uri")))
+                                ?: throw IOException("This download is no longer available.")
+                            input.use {
+                                val out = java.io.ByteArrayOutputStream()
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = it.read(buffer)
+                                    if (n < 0) break
+                                    if (out.size() + n > limit) {
+                                        if (!truncate) throw FileHopError("large-preview", "This file is too large to show here. Open it in another app.")
+                                        out.write(buffer, 0, limit - out.size())
+                                        break
+                                    }
+                                    out.write(buffer, 0, n)
+                                }
+                                out.toByteArray()
+                            }
+                        }
                         "openDownload", "shareDownload", "exportDownload" -> {
                             val entry = downloads.completed(call.argument<Int>("id")!!)
                             runOnUiThread {
@@ -104,7 +128,14 @@ class MainActivity : FlutterActivity() {
         val mime = entry.getString("mime")
         when (method) {
             "openDownload" -> {
-                startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                val apk = entry.getString("name").endsWith(".apk", ignoreCase = true) || mime == apkMime
+                if (apk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                    // Android asks once per app: send the user to the "install unknown apps" switch.
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                    result.error("install-permission", "Allow FileHop to install apps, then tap the file again.", null)
+                    return
+                }
+                startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, if (apk) apkMime else mime)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                 result.success(null)
             }
@@ -162,5 +193,8 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
-    companion object { private const val exportRequest = 909 }
+    companion object {
+        private const val exportRequest = 909
+        private const val apkMime = "application/vnd.android.package-archive"
+    }
 }
