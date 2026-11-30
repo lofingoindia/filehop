@@ -376,3 +376,56 @@ button, select { font: inherit; color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.receiving-panel {
+  width: min(900px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+.receiving-toolbar {
+  margin: 12px 0;
+  align-items: center;
+}
+.receiving-toolbar input, .receiving-toolbar select {
+  max-width: 230px;
+}
+.receiving-grid {
+  display: grid;
+  grid-template-columns: minmax(165px, 1fr) minmax(0, 2fr);
+  gap: 16px;
+}
+.receive-files, .receive-downloads {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.receive-files {
+  max-height: 390px;
+  overflow: auto;
+}
+.remote-detail, .receive-download {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px;
+  overflow-wrap: anywhere;
+}
+.receive-download { margin-bottom: 8px; }
+.remote-detail h3, .receive-download h3 { margin: 0 0 8px; }
+.remote-detail p, .receive-download p { margin: 5px 0; }
+.remote-detail .actions, .receive-download .actions { margin-top: 12px; }
+.remote-digest { overflow-wrap: anywhere; }
+.received-preview {
+  max-width: 100%;
+  max-height: 300px;
+  overflow: auto;
+  white-space: pre-wrap;
+  margin: 12px 0 0;
+}
+.download-directory {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.receive-download progress { width: 100%; }

@@ -40,7 +40,18 @@ class MainActivity : FlutterActivity() {
                 try {
                     val value = when (call.method) {
                         "computers" -> connection.computers().toString()
-                        "pair" -> connection.pair(call.argument<String>("qr")!!).toString()
+                        "nearbyComputers" -> connection.nearby().toString()
+                        "beginPairingQr" -> connection.beginQr(call.argument<String>("qr")!!).toString()
+                        "beginPairingCode" -> connection.beginCode(
+                            call.argument<String>("code")!!,
+                            Endpoint(call.argument<String>("address")!!, call.argument<Int>("port")!!),
+                            call.argument<String>("id"),
+                        ).toString()
+                        "finishPairing" -> connection.finishPairing(call.argument<String>("id")!!).toString()
+                        "cancelPairing" -> {
+                            connection.cancelPairing(call.argument<String>("id")!!)
+                            null
+                        }
                         "remove" -> {
                             val id = call.argument<String>("id")!!
                             connection.remove(id)

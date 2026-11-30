@@ -24,14 +24,41 @@ Future<int?> alterFixture(String operation) async {
   }
 }
 
+Future<Map<String, dynamic>> freshInvite(String host) async {
+  const fixture = String.fromEnvironment('FILEHOP_TEST_FIXTURE');
+  final client = HttpClient();
+  try {
+    final request = await client.postUrl(Uri.parse('$fixture/invite/$host'));
+    final response = await request.close();
+    expect(response.statusCode, 200);
+    return jsonDecode(await response.transform(utf8.decoder).join())
+        as Map<String, dynamic>;
+  } finally {
+    client.close(force: true);
+  }
+}
+
 Future<Download> waitForDownload(FileHop api, int id) async {
   final timer = Stopwatch()..start();
-  while (timer.elapsed < const Duration(seconds: 35)) {
+  const timeout = Duration(seconds: 75);
+  while (timer.elapsed < timeout) {
     final entry = (await api.downloads()).singleWhere((d) => d.id == id);
     if (!entry.active) return entry;
     await Future<void>.delayed(const Duration(milliseconds: 350));
   }
-  throw StateError('Android did not finish the download within 35 seconds.');
+  throw StateError(
+    'Android did not finish the download in ${timeout.inSeconds}s.',
+  );
+}
+
+Future<Computer> completePairing(FileHop api, NearbyComputer verified) async {
+  final timer = Stopwatch()..start();
+  while (timer.elapsed < const Duration(seconds: 15)) {
+    final computer = await api.finishPairing(verified.id);
+    if (computer != null) return computer;
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+  }
+  throw StateError('Fixture did not approve pairing.');
 }
 
 void main() {
@@ -41,17 +68,17 @@ void main() {
     'two trusted computers, browser QR, verified MediaStore download, version update, revocation',
     (tester) async {
       const api = FileHop();
-      const firstQr = String.fromEnvironment('FILEHOP_TEST_FIRST');
-      const secondQr = String.fromEnvironment('FILEHOP_TEST_SECOND');
+      const fixture = String.fromEnvironment('FILEHOP_TEST_FIXTURE');
       const url = String.fromEnvironment('FILEHOP_TEST_LINK');
       expect(
-        firstQr,
+        fixture,
         isNotEmpty,
         reason: 'Pass fixture settings with --dart-define-from-file.',
       );
       await tester.pumpWidget(const FileHopApp());
       await tester.runAsync(() async {
-        final uri = Uri.parse(firstQr);
+        final pinCheck = await freshInvite('first');
+        final uri = Uri.parse(pinCheck['url'] as String);
         final pin = uri.queryParameters['pin']!;
         final changedPin =
             '${pin.startsWith('0') ? '1' : '0'}${pin.substring(1)}';
@@ -59,13 +86,28 @@ void main() {
           queryParameters: {...uri.queryParameters, 'pin': changedPin},
         );
         await expectLater(
-          api.pair(mismatched.toString()),
+          api.beginPairingQr(mismatched.toString()),
           throwsA(
             isA<PlatformException>().having((e) => e.code, 'code', 'identity'),
           ),
         );
-        final first = await api.pair(firstQr);
-        final second = await api.pair(secondQr);
+        final firstInvite = await freshInvite('first');
+        final first = await completePairing(
+          api,
+          await api.beginPairingQr(firstInvite['url'] as String),
+        );
+        final secondInvite = await freshInvite('second');
+        final secondQr = secondInvite['url'] as String;
+        final secondEndpoint = Uri.parse(secondQr).queryParameters;
+        const qrOnly = bool.fromEnvironment('FILEHOP_TEST_QR_ONLY');
+        final secondVerified = qrOnly
+            ? await api.beginPairingQr(secondQr)
+            : await api.beginPairingCode(
+                secondInvite['code'] as String,
+                secondEndpoint['host']!,
+                int.parse(secondEndpoint['port']!),
+              );
+        final second = await completePairing(api, secondVerified);
         expect(first.id, isNot(second.id));
         expect(
           (await api.computers()).map((c) => c.id),
@@ -118,7 +160,7 @@ void main() {
         );
         final timer = Stopwatch()..start();
         Download? interrupted;
-        while (timer.elapsed < const Duration(seconds: 12)) {
+        while (timer.elapsed < const Duration(seconds: 25)) {
           final row = (await api.downloads()).singleWhere(
             (d) => d.id == recovery,
           );

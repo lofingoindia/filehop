@@ -10,6 +10,12 @@ import { ShareManager } from '../src/main/shares';
 import { FileHopServer } from '../src/server/server';
 import { CompanionServer } from '../src/server/companion';
 
+function approveInvitations(devices: Devices) {
+  devices.on('pairing', () => {
+    if (devices.invitations.pending()?.approved === false) void devices.invitations.approve().catch(() => {});
+  });
+}
+
 test('pairing over TLS consumes one invite, protects the library, and preserves independent revocation across restarts', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'filehop-companion-'));
   let stored: string | null = null;
@@ -57,13 +63,29 @@ test('pairing over TLS consumes one invite, protects the library, and preserves 
   assert.equal((await req('/v1/shares')).status, 401);
   await assert.rejects(req('/v1/session', a, undefined, undefined, false), /self.signed/i);
   const code = invite();
-  const results = await Promise.all([a, b].map((device) => req('/v1/pair', undefined, { ...device, code })));
+  const beforeApproval = req('/v1/pair', undefined, { ...a, code });
+  for (let attempt = 0; attempt < 100 && !devices.invitations.pending(); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(devices.invitations.pending()?.id, a.id);
+  assert.equal((await req('/v1/session', a)).status, 401, 'scanning alone grants no access');
+  assert.equal((await req('/v1/pair', undefined, { ...b, code })).status, 410);
+  await devices.invitations.approve();
+  assert.equal((await beforeApproval).status, 200);
+  await devices.revoke(a.id);
+  approveInvitations(devices);
+  const competing = invite();
+  const results = await Promise.all([a, b].map((device) => req('/v1/pair', undefined, { ...device, code: competing })));
   assert.deepEqual(results.map((result) => result.status).sort(), [200, 410]);
   const winner = results[0].status === 200 ? a : b;
   const second = winner === a ? b : a;
   assert.equal((await req('/v1/session', winner)).status, 200, 'a lost response can be recovered using the saved credential');
   assert.equal((await req('/v1/pair', undefined, { ...second, code: invite() })).status, 200);
   assert.equal(devices.list(true).length, 2);
+  assert.deepEqual(JSON.parse((await req('/v1/shares', winner)).body).files, []);
+  assert.equal((await req(`/v1/shares/${share.id}`, winner)).status, 404);
+  manager.setAudience(share.id, 'specific', [second.id]);
+  assert.equal((await req(`/v1/shares/${share.id}/file?v=1`, winner, undefined, { Range: 'bytes=0-' })).status, 404);
   const catalog = JSON.parse((await req('/v1/shares', second)).body);
   assert.equal(catalog.files[0].id, share.id);
   assert.equal(catalog.files[0].sha256, share.hash);
@@ -79,6 +101,7 @@ test('pairing over TLS consumes one invite, protects the library, and preserves 
   const largeSize = 16 * 1024 * 1024;
   await fs.writeFile(largePath, Buffer.alloc(largeSize, 4));
   const large = await manager.add(largePath);
+  manager.setAudience(large.id, 'all', []);
   const activeRead = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
     const request = http.get({
       hostname: '127.0.0.1', port, path: `/v1/shares/${large.id}/file?v=${large.version}`,
@@ -92,10 +115,13 @@ test('pairing over TLS consumes one invite, protects the library, and preserves 
   });
   assert.equal(activeRead.statusCode, 200);
   const activeReadClosed = new Promise<void>((resolve) => activeRead.once('close', resolve));
-  await devices.revoke(winner.id);
+  manager.setAudience(large.id, 'specific', [second.id]);
   activeRead.resume();
   await activeReadClosed;
-  assert.equal(activeRead.complete, false, 'revocation closes the already-streaming response');
+  assert.equal(activeRead.complete, false, 'share revocation closes the already-streaming response');
+  assert.equal((await req(`/v1/shares/${large.id}/file?v=1`, winner)).status, 404);
+  assert.equal((await req(`/v1/shares/${large.id}/file?v=1`, second, undefined, { Range: 'bytes=0-4' })).status, 206);
+  await devices.revoke(winner.id);
   assert.equal((await req('/v1/shares', winner)).status, 401);
   assert.equal((await req('/v1/shares', second)).status, 200);
   assert.ok(!stored!.includes(second.credential));
@@ -133,6 +159,7 @@ test('pairing over TLS consumes one invite, protects the library, and preserves 
 test('a failed pairing save can retry unless its invitation was cancelled or replaced', async () => {
   let save: (value: string) => Promise<void> = async () => {};
   const devices = await Devices.open({ load: async () => null, save: (value) => save(value) });
+  approveInvitations(devices);
   const device = { id: 'dd'.repeat(16), name: 'Lab phone', credential: crypto.randomBytes(32).toString('base64url') };
   const invite = () => new URL(devices.invite('127.0.0.1', 8766).url).searchParams.get('code')!;
 

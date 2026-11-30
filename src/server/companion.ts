@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { getResponder } from '@homebridge/ciao';
 import { Devices, PairingError } from '../main/devices';
-import type { ShareManager } from '../main/shares';
+import { canReadShare, type ShareManager } from '../main/shares';
 import type { FileHopServer } from './server';
 
 const PAGE_SIZE = 100;
@@ -19,14 +19,18 @@ function json(res: ServerResponse, status: number, value: unknown): void {
   res.end(body);
 }
 
-async function body(req: IncomingMessage): Promise<unknown> {
+async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   const size = Number(req.headers['content-length']);
   if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json' || !Number.isInteger(size) || size < 1 || size > 2048) {
     throw new PairingError(400, 'invalid-body');
   }
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk);
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  try {
+    const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error();
+    return value as Record<string, unknown>;
+  }
   catch { throw new PairingError(400, 'invalid-body'); }
 }
 
@@ -103,7 +107,7 @@ export class CompanionServer {
       const id = this.registry.identity.id;
       const service = this.responder.createService({
         name: `FileHop-${id}`, hostname: `filehop-${id}`, type: 'filehop', port,
-        txt: { id, v: '1' }, restrictedAddresses: [address], disabledIpv6: true,
+        txt: { id, v: '2', name: this.registry.name }, restrictedAddresses: [address], disabledIpv6: true,
       });
       this.service = service;
       const responder = this.responder;
@@ -119,15 +123,35 @@ export class CompanionServer {
       await this.registry.pair(await body(req));
       return json(res, 200, this.info());
     }
+    const invitations = this.registry.invitations;
+    if (req.method === 'GET' && url.pathname === '/v2/pair/offer') return json(res, 200, invitations.offer());
+    if (req.method === 'POST') {
+      switch (url.pathname) {
+        case '/v2/pair/begin': return json(res, 200, await invitations.begin(await body(req)));
+        case '/v2/pair/verify': return json(res, 200, invitations.verify(await body(req)));
+        case '/v2/pair/qr': return json(res, 200, invitations.qr(await body(req)));
+        case '/v2/pair/commit': {
+          const committed = await invitations.commit(await body(req));
+          return json(res, committed ? 200 : 202, committed ? this.info() : { state: 'waiting' });
+        }
+        case '/v2/pair/cancel':
+          invitations.withdraw(await body(req));
+          return json(res, 200, {});
+      }
+    }
     const device = this.registry.authenticate(req.headers['x-filehop-device'], req.headers.authorization);
     if (!device) return json(res, 401, { error: 'device-not-authorized' });
+    if (req.method === 'POST' && url.pathname === '/v2/session/revoke') {
+      await this.registry.revoke(device.id);
+      return json(res, 200, {});
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'method-not-allowed' });
     if (url.pathname === '/v1/session') return json(res, 200, this.info());
     if (url.pathname === '/v1/shares') {
       const page = Number(url.searchParams.get('page') ?? '0');
       if (!Number.isSafeInteger(page) || page < 0 || page > 10000) return json(res, 400, { error: 'invalid-page' });
       const start = page * PAGE_SIZE;
-      const all = this.manager.list().filter((share) => !share.recovered);
+      const all = this.manager.list().filter((share) => canReadShare(share, device.id));
       return json(res, 200, {
         files: all.slice(start, start + PAGE_SIZE).map((s) => this.shares.describe(s)),
         next: start + PAGE_SIZE < all.length ? page + 1 : null,
@@ -135,11 +159,11 @@ export class CompanionServer {
     }
     const id = /^\/v1\/shares\/([A-Za-z0-9_-]{12})(\/file)?$/.exec(url.pathname);
     const share = id ? this.manager.get(id[1]) : undefined;
-    if (!share || share.recovered) return json(res, 404, { error: 'share-unavailable' });
+    if (!share || !canReadShare(share, device.id)) return json(res, 404, { error: 'share-unavailable' });
     if (!id![2]) return json(res, 200, this.shares.describe(share));
     if (!url.searchParams.has('v') && !req.headers['if-match']) return json(res, 428, { error: 'version-required' });
     this.reads.set(res, device.id);
-    try { await this.shares.file(req, res, share, url.searchParams, device.current, '', device.id); }
+    try { await this.shares.file(req, res, share, url.searchParams, () => device.current() && canReadShare(share, device.id), '', device.id); }
     finally { this.reads.delete(res); }
   }
 
