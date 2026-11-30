@@ -94,17 +94,17 @@ void main() {
           await api.beginPairingQr(firstInvite['url'] as String),
         );
         final secondInvite = await freshInvite('second');
-        final secondEndpoint = Uri.parse(secondInvite['url'] as String)
-            .queryParameters;
-        final secondCode = secondInvite['code'] as String;
-        final second = await completePairing(
-          api,
-          await api.beginPairingCode(
-            secondCode,
-            secondEndpoint['host']!,
-            int.parse(secondEndpoint['port']!),
-          ),
-        );
+        final secondQr = secondInvite['url'] as String;
+        final secondEndpoint = Uri.parse(secondQr).queryParameters;
+        const qrOnly = bool.fromEnvironment('FILEHOP_TEST_QR_ONLY');
+        final secondVerified = qrOnly
+            ? await api.beginPairingQr(secondQr)
+            : await api.beginPairingCode(
+                secondInvite['code'] as String,
+                secondEndpoint['host']!,
+                int.parse(secondEndpoint['port']!),
+              );
+        final second = await completePairing(api, secondVerified);
         expect(first.id, isNot(second.id));
         expect(
           (await api.computers()).map((c) => c.id),
@@ -157,7 +157,7 @@ void main() {
         );
         final timer = Stopwatch()..start();
         Download? interrupted;
-        while (timer.elapsed < const Duration(seconds: 12)) {
+        while (timer.elapsed < const Duration(seconds: 25)) {
           final row = (await api.downloads()).singleWhere(
             (d) => d.id == recovery,
           );

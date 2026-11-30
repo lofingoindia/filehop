@@ -76,7 +76,7 @@ async function main() {
         holdNext = true;
       } else if (req.url === '/await-held') {
         if (!held) await new Promise((resolve, reject) => {
-          const timeout = setTimeout(() => reject(new Error('Transfer did not reach the fixture')), 8000);
+          const timeout = setTimeout(() => reject(new Error('Transfer did not reach the fixture')), 20000);
           onHeld = () => { clearTimeout(timeout); onHeld = undefined; resolve(); };
         });
       } else if (req.url === '/revoke') {

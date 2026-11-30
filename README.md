@@ -91,7 +91,9 @@ Set-Location android
 .\gradlew.bat connectedDebugAndroidTest
 ```
 
-For the Flutter companion integration test, start `node test/android-fixture.cjs <test-config-path>` from the repository root after building the desktop. Run `flutter test integration_test/companion_test.dart --dart-define-from-file=<test-config-path>` from `android_companion` with a disposable emulator. The fixture includes QR pairing, a manual pairing code, file updates, revocation and transfer interruptions.
+For the Flutter companion integration test, start `node test/android-fixture.cjs <test-config-path>` from the repository root after building the desktop. Run `flutter test integration_test/companion_test.dart --no-uninstall --dart-define-from-file=<test-config-path>` from `android_companion` with a disposable emulator. The fixture includes QR pairing, a manual pairing code, file updates, revocation and transfer interruptions. Then run `flutter test integration_test/persistence_test.dart` on the same emulator to check the saved pairings and download records after the app restarts.
+
+On a software emulator that exceeds the pairing deadline while computing the manual proof, add `--dart-define=FILEHOP_TEST_QR_ONLY=true` to exercise transfers after two QR enrollments. Run the default test on an accelerated emulator or phone to cover manual enrollment through Android.
 
 After a renderer edit, rebuild with `npm run build:renderer` and reload the FileHop window. Main-process edits require `npm run build:main` and a restart. During development, the Windows startup registry is managed only by a packaged build.
 
