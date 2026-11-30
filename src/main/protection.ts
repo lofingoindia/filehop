@@ -1,8 +1,29 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { safeStorage } from 'electron';
+import { setTimeout as delay } from 'node:timers/promises';
+import { app, safeStorage } from 'electron';
 import type { ProfileProtection } from './store';
+
+async function waitForWindowsStorageKey(): Promise<void> {
+  // Electron 45 can use a new DPAPI key before Chromium writes its preferences.
+  // Let that write finish before creating any FileHop records that depend on it.
+  const localState = path.join(app.getPath('sessionData'), 'Local State');
+  const deadline = Date.now() + 15_000;
+  do {
+    try {
+      const state = JSON.parse(await fs.readFile(localState, 'utf8')) as {
+        os_crypt?: { encrypted_key?: unknown };
+      };
+      if (typeof state?.os_crypt?.encrypted_key === 'string' &&
+          Buffer.from(state.os_crypt.encrypted_key, 'base64').subarray(0, 5).toString() === 'DPAPI') return;
+    } catch (err) {
+      if (!(err instanceof SyntaxError) && (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    await delay(100);
+  } while (Date.now() < deadline);
+  throw new Error('Windows secure storage did not finish saving its key.');
+}
 
 export async function openProfileProtection(profile: string): Promise<ProfileProtection> {
   if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error('Secure profile storage is unavailable.');
@@ -26,6 +47,7 @@ export async function openProfileProtection(profile: string): Promise<ProfilePro
     if (existing) throw new Error('The FileHop profile key is missing.');
     key = randomBytes(32);
     const encrypted = await safeStorage.encryptStringAsync(key.toString('base64url'));
+    if (process.platform === 'win32') await waitForWindowsStorageKey();
     const staged = file + '.' + randomUUID() + '.tmp';
     const handle = await fs.open(staged, 'wx', 0o600);
     try {
